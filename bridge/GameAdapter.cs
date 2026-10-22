@@ -1,0 +1,164 @@
+using System;
+using System.Collections.Generic;
+using WindowsApplication1;
+
+namespace Segodot.Bridge
+{
+    // This adapter deliberately targets one inspected build; actions use original controllers.
+    internal static class GameAdapter
+    {
+        internal const string SupportedVersion = "1.0.9669.24910";
+        internal const string SupportedHash = "50a932e6f9f097452f2cdbc6bb5d22eb03263d469daf814553800cb42e855cd7";
+        internal static readonly string[] Commands = { "get_world_summary", "get_snapshot", "get_hex_details",
+            "get_ui_frame", "get_map_tiles", "get_systems", "get_operation", "load_save",
+            "ui_input", "open_system", "select_unit", "move_unit", "get_dialog", "dialog_action", "resize_canvas" };
+        private static long sequence;
+
+        internal static Dictionary<string, object> Obj(params object[] pairs)
+        {
+            var value = new Dictionary<string, object>();
+            for (int i = 0; i < pairs.Length; i += 2) value.Add((string)pairs[i], pairs[i + 1]);
+            return value;
+        }
+
+        internal static bool Busy(GameClass game, Form1 form)
+        {
+            return form.Buisy || game.AIThreadRunning || game.se1ThreadRunning || game.delegateRunning
+                || game.EditObj.systemPopup;
+        }
+
+        internal static bool Ready(GameClass game, Form1 form)
+        {
+            string screen = form.Screeny == null ? "" : form.Screeny.GetType().Name;
+            int player = game.Data.Turn;
+            return !Workspace.Loading && !game.EditObj.BattleTimerActive && !Busy(game, form) && (screen == "PlayScreenClass" || screen == "PlayScreenClass2")
+                && game.Data.InTurn && player >= 0 && player <= game.Data.RegimeCounter
+                && game.Data.RegimeObj[player] != null && !game.Data.RegimeObj[player].AI;
+        }
+
+        internal static object Execute(GameClass game, Form1 form, Dictionary<string, object> request)
+        {
+            string command = Convert.ToString(request["command"]);
+            if (command == "get_dialog") return NativeDialogs.Query();
+            if (command == "dialog_action")
+            {
+                return NativeDialogs.Respond(request);
+            }
+            if (command == "get_world_summary") return Summary(game, form);
+            if (command != "get_snapshot" && command != "get_hex_details")
+                return Workspace.Dispatch(game, form, request);
+            if (!Ready(game, form))
+                throw new BridgeError("not_ready", "Load a save and enter a human player's turn in the original game.");
+            int mapIndex = Argument(request, "map", game.EditObj.MapSelected);
+            if (mapIndex < 0 || mapIndex > game.Data.MapCounter || mapIndex >= game.Data.MapObj.Length
+                || game.Data.MapObj[mapIndex] == null)
+                throw new BridgeError("invalid_argument", "Map index is out of bounds.");
+            var map = game.Data.MapObj[mapIndex];
+            if (command == "get_hex_details")
+            {
+                int x = Argument(request, "x", -1), y = Argument(request, "y", -1);
+                if (x < 0 || y < 0 || x >= map.HexObj.GetLength(0) || y >= map.HexObj.GetLength(1))
+                    throw new BridgeError("invalid_argument", "Hex coordinates are out of bounds.");
+                return Obj("map", mapIndex, "round", game.Data.Round, "player_regime", game.Data.Turn,
+                    "hex", Hex(game, map.HexObj[x, y], x, y), "units", Units(game, mapIndex, x, y));
+            }
+            return Snapshot(game, form, mapIndex);
+        }
+
+        internal static int Argument(Dictionary<string, object> request, string key, int fallback)
+        {
+            object value;
+            if (!request.TryGetValue(key, out value)) return fallback;
+            if (!(value is int)) throw new BridgeError("invalid_argument", key + " must be an integer.");
+            return (int)value;
+        }
+
+        internal static object Summary(GameClass game, Form1 form)
+        {
+            if (Workspace.Loading) return Obj("ready", false, "loading", true, "load_phase", game.EditObj.LoadString,
+                "screen", form.Screeny.GetType().Name, "capabilities", Commands, "read_only", !Workspace.AllowWrite);
+            var maps = new List<object>();
+            for (int i = 0; i <= game.Data.MapCounter && i < game.Data.MapObj.Length; i++)
+            {
+                var map = game.Data.MapObj[i];
+                if (map != null && map.HexObj != null)
+                    maps.Add(Obj("index", i, "name", map.Name, "width", map.HexObj.GetLength(0),
+                        "height", map.HexObj.GetLength(1), "wrap_x", map.MapLoop));
+            }
+            return Obj("game_version", typeof(GameClass).Assembly.GetName().Version.ToString(),
+                "round", game.Data.Round, "player_regime", game.Data.Turn, "in_turn", game.Data.InTurn,
+                "ready", Ready(game, form), "screen", form.Screeny == null ? "" : form.Screeny.GetType().Name,
+                "regime_count", game.Data.RegimeCounter + 1, "maps", maps,
+                "context", Workspace.Context(game), "graphics_revision", Workspace.GraphicsRevision,
+                "capabilities", Commands, "read_only", !Workspace.AllowWrite);
+        }
+
+        private static object Snapshot(GameClass game, Form1 form, int mapIndex)
+        {
+            var map = game.Data.MapObj[mapIndex];
+            var hexes = new List<object>();
+            for (int y = 0; y < map.HexObj.GetLength(1); y++)
+                for (int x = 0; x < map.HexObj.GetLength(0); x++)
+                    hexes.Add(Hex(game, map.HexObj[x, y], x, y));
+            var terrains = new List<object>();
+            for (int i = 0; i <= game.Data.LandscapeTypeCounter && i < game.Data.LandscapeTypeObj.Length; i++)
+                if (game.Data.LandscapeTypeObj[i] != null)
+                    terrains.Add(Obj("index", i, "name", game.Data.LandscapeTypeObj[i].Name));
+            // Only publish the current player's regime and units in this first adapter.
+            int player = game.Data.Turn;
+            var regime = game.Data.RegimeObj[player];
+            return Obj("type", "snapshot", "protocol", 1, "source", "live", "snapshot_id", ++sequence,
+                "game_version", typeof(GameClass).Assembly.GetName().Version.ToString(),
+                "round", game.Data.Round, "player_regime", player, "read_only", !Workspace.AllowWrite,
+                "context", Workspace.Context(game), "graphics_revision", Workspace.GraphicsRevision,
+                "selected_unit", game.EditObj.UnitSelected,
+                "map", Obj("index", mapIndex, "name", map.Name, "width", map.HexObj.GetLength(0),
+                    "height", map.HexObj.GetLength(1), "wrap_x", map.MapLoop, "coordinates", "odd-q"),
+                "terrains", terrains, "regimes", new[] { Obj("index", player, "name", regime.Name,
+                    "color", new[] { regime.Red, regime.Green, regime.Blue }) },
+                "hexes", hexes, "units", Units(game, mapIndex, -1, -1));
+        }
+
+        private static object Hex(GameClass game, HexClass hex, int x, int y)
+        {
+            int player = game.Data.Turn;
+            bool visible = !game.Data.ShrowdOn || hex.get_SeeNow(player) > 0;
+            int terrain = visible ? hex.LandscapeType : hex.get_LastLT(player);
+            string visibility = visible ? "visible" : terrain >= 0 ? "remembered" : "unknown";
+            var result = Obj("x", x, "y", y, "visibility", visibility, "terrain", terrain,
+                "regime", visible ? hex.Regime : terrain >= 0 ? hex.get_LastReg(player) : -1);
+            if (visible)
+            {
+                result["name"] = hex.Name ?? "";
+                result["roads"] = hex.RoadType;
+                result["rivers"] = hex.RiverType;
+                int location = hex.Location;
+                if (location >= 0 && location <= game.Data.LocCounter && location < game.Data.LocObj.Length
+                    && game.Data.LocObj[location] != null)
+                    result["location"] = game.Data.LocObj[location].Name;
+            }
+            return result;
+        }
+
+        private static object Units(GameClass game, int mapIndex, int x, int y)
+        {
+            var units = new List<object>();
+            for (int i = 0; i <= game.Data.UnitCounter && i < game.Data.UnitObj.Length; i++)
+            {
+                var unit = game.Data.UnitObj[i];
+                if (unit == null || unit.Regime != game.Data.Turn || unit.Map != mapIndex || unit.PreDef != -1
+                    || unit.X < 0 || unit.Y < 0 || (x >= 0 && (unit.X != x || unit.Y != y))) continue;
+                units.Add(Obj("index", i, "name", unit.Name, "regime", unit.Regime, "x", unit.X, "y", unit.Y,
+                    "is_hq", unit.IsHQ, "move_ap_spent", unit.MoveAPSpent,
+                    "ap", game.HandyFunctionsObj.GetLowestAp(i)));
+            }
+            return units;
+        }
+    }
+
+    internal sealed class BridgeError : Exception
+    {
+        internal readonly string Code;
+        internal BridgeError(string code, string message) : base(message) { Code = code; }
+    }
+}

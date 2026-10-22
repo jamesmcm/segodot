@@ -1,0 +1,88 @@
+# Bridge protocol 1
+
+Authenticated TCP on **127.0.0.1**, one UTF-8 JSON object per line, LF delimiter. Private `connection.json` supplies host, port, and token. Requests contain integer `id` and string `command`. Responses echo `id`, with `status: "ok", data: {...}` or `status: "error", error: {code, message}`. Send one pending request per connection.
+
+```json
+{"id":1,"command":"hello","protocol":1,"token":"<private session token>"}
+```
+
+Hello returns protocol, exact game assembly version, capabilities, and actual `read_only` configuration. Bad credentials/version close the connection. This authenticates the bridge even before a save is ready.
+
+| Command | Arguments | Result |
+| --- | --- | --- |
+| `get_world_summary` | none | Readiness, round, active regime, screen, map metadata; during loading, loading status |
+| `get_snapshot` | Optional `map` | Filtered map and current player's formations, context and graphics revision |
+| `get_hex_details` | `x`, `y`, optional `map` | One filtered hex and own formations |
+| `get_ui_frame` | Optional `last_frame_id` | Frame metadata, dimensions, frame ID, context, screen, controls, systems, busy/writable flags. With `frame_path` configured, `shared: true` and no PNG; read pixels from the shared mailbox. Without it, the legacy base64 PNG is returned and omitted when the ID is unchanged. |
+| `get_map_tiles` | `context`, `map`, `hexes: [{x,y}, ...]` (1–32) | Original 128×96 hex graphics in an 8-column PNG atlas; `tiles` lists coordinates/rectangles |
+| `get_systems` | none | Controller shortcut catalogue; entries are not assertions of end-to-end test coverage |
+| `get_dialog` | none | `active: false` or a native dialog descriptor |
+| `get_operation` | `operation_id` | Retained result/error, or `status: "unknown"` |
+
+## Shared frame mailbox
+
+When `connection.json` contains `frame_path`, the engine writes the original canvas there and `get_ui_frame` returns metadata only. The file is a two-slot latest-frame mailbox; no PNG, base64, or socket transfer is involved.
+
+- Header, 64 bytes little-endian: `u64 version`, `u32 width`, `u32 height`, `u32 json_len`, `u32 pixel_len`, `u32 slot` (0 or 1), `u32 slot_size`.
+- Slot base: `64 + slot * slot_size`. Each slot starts with `u32 json_len`, `u32 pixel_len`, then the UTF-8 metadata object, then `width * height * 4` BGRA pixels (no row padding).
+- The writer fills the inactive slot first and then publishes the header. A reader must copy the slot and re-read the header; accept only when the version is unchanged, or the slot was not replaced. `pixel_format` is `bgra8`; the GPU swizzles it.
+- The metadata carries `frame_id` (`shared:<version>`), context, graphics revision, camera `[corner_x, corner_y, zoom]`, `map_rect`, screen, busy/writable, last input timestamp, and optional profiling fields (`publish_ms`, `paint_ms`, `queue_ms`, `dispatch_ms`, `shift_ms`).
+
+## Orders and UI
+
+All commands below except `dialog_action` require a unique string `operation_id` (16–128 characters). All except `load_save` require the current `context` from a frame/snapshot. Context contains a process/load epoch, round, and active regime. Unit indices are not permanent identities.
+
+| Command | Additional arguments | Behavior |
+| --- | --- | --- |
+| `ui_input` | `frame_id`, `kind`, fields below | Original Form1 input handlers |
+| `open_system` | `frame_id`, `system` | Original screen/button/shortcut entry point |
+| `select_unit` | `unit`, `map`, `origin_x`, `origin_y` | Current player's on-map formation selection |
+| `move_unit` | Same as selection plus destination `x`, `y` | Original move key/order and map-controller targeting |
+| `load_save` | `save_path` | Copy selected `.se1`, then original menu/load-worker transition |
+| `resize_canvas` | `width`, `height` | Rebuild idle original play layout; 1280×768–3840×2160 |
+| `dialog_action` | `dialog_id`, `button`, optional `text` / `values` | Answer exactly the active native dialog |
+
+`ui_input` uses original canvas pixel coordinates:
+
+- `click`: `x`, `y`, `button` (1 left, 2 right).
+- `drag`: click fields plus `to_x`, `to_y`; an atomic down/move/up gesture, replayed on release.
+- `move`: `x`, `y` for hover; isolated backends also synchronize their private X cursor for edge scrolling.
+- `pan`: `dx`, `dy` (-1, 0 or 1). Directly drives the original map keyboard controller and composes one frame per request.
+- `zoom` (alias `wheel`): `delta` (-1 or 1), optional `x`, `y` anchor. Directly drives the original map zoom button path; the anchor keeps the cursor's hex centered.
+- `wheel`: legacy alias of `zoom`; `x`, `y` and `delta` are accepted.
+- `key`: Windows virtual `key` (8–255), optional boolean `pressed`, optional one-character `text`. Omitting `pressed` sends both down/up. True/false preserve held-key semantics.
+- `text`: `text`, at most 256 characters, sent through original KeyPress handlers.
+
+Supported system identifiers: `movement`, `battles`, `recruitment`, `construction`, `research`, `councils`, `decisions`, `leaders`, `diplomacy`, `espionage`. Shortcuts depend on original screen/selection state. Research opens the original tech tree; other research allocation flows remain accessible through original council screens. Espionage enters the original stratagem screen.
+
+Pointer/UI actions require a displayed `frame_id`. `pan`, `zoom`/`wheel`, and hover `move` are presentation input: they are validated against the live context and map rectangle instead of a frame ticket, and are permitted in read-only sessions. The last 128 frame tickets tolerate animation-only bitmap changes while requiring matching action revision, context, screen, control layout, map viewport, zoom, and selection. A changed target produces `stale_frame`. Wrong save/round/player or moved formations cause `stale_context`. The last 256 operation results/errors are retained per process; duplicate IDs with the same request return the prior result, and changed arguments produce `operation_conflict`. Request IDs are excluded from the fingerprint. Fingerprints currently preserve JSON member order. Never invent a new operation ID to blindly retry an uncertain order: inspect `get_operation` and the game first. Cache is in memory and does not survive restart.
+
+Movement returns `moved` only if the formation's coordinates actually changed; `pending` means the original order remains active and may need further original UI interaction; `rejected` means no movement occurred. `applied` for generic UI input means handlers were invoked, not proof that a gameplay transaction completed. Inspect the resulting original screen/state.
+
+## Native dialogs and scheduling
+
+Descriptors have `dialog_id`, `kind`, and `title`. Message/input dialogs contain `prompt`, `default`, and buttons; file dialogs contain `directory`, `filename`, `filter`, and `save`. Standard button IDs follow VB results: OK=1, Cancel=2, Abort=3, Retry=4, Ignore=5, Yes=6, No=7. Input/file answers use `text` with button 1. Generic forms contain control IDs/types; responses supply edited `values` plus the button ID (or `close`). Unknown/stale dialog IDs are rejected.
+
+The original synchronous call remains suspended while the native dialog is open. Use a **second authenticated connection** to query/answer it; the first connection may still be waiting for the originating action. Nested dialog pumping runs only on the Windows UI thread. During a dialog, other orders are rejected; the last complete canvas remains available.
+
+Simulation queries/orders run on the original UI thread outside startup, load workers, AI/delegate work, and modal operations. Snapshots additionally require an active human play screen. During simulation, presentation queries can be serviced after the original renderer finishes a bitmap, without invoking simulation reads or recompositing concurrently. This is not a general background-safe snapshot API.
+
+Interactive input and dialog traffic use separate queues and are drained before queries, at most one request per idle pump. Up to four clients, 32 queued requests. Requests not started within 8 seconds expire; ordinary transport waits 8.5 seconds. UI/order requests that can open a native modal wait up to 10 minutes once dispatched; Godot allows a corresponding 610-second response deadline. Input limit is 65,536 bytes before LF; response limit is 32 MiB. Authentication timeout is 5 seconds; authenticated idle connections time out after 120 seconds.
+
+Probe responses (`get_world_summary`, `get_ui_frame`) and presentation input responses also carry `queue_ms` and `server_ms` for latency profiling. Cached gameplay results are not modified, so replaying an operation returns the same object.
+
+Errors include `unauthorized`, `protocol_mismatch`, `invalid_request`, `invalid_argument`, `unknown_command`, `not_ready`, `busy`, `read_only`, `stale_context`, `stale_frame`, `stale_dialog`, `operation_conflict`, `order_unavailable`, `operation_failed`, `query_failed`. Arbitrary reflected methods are never exposed. Read-only sessions allow load, layout changes, and safe dialog dismissal (Cancel/No/close or a single OK acknowledgement), but reject gameplay input.
+
+## Snapshot semantics
+
+[examples/snapshot.json](examples/snapshot.json) is synthetic. Record only the `data` object, without credentials.
+
+- `snapshot_id` is a capture sequence, not a simulation revision. `context` changes after load, round or player changes. `graphics_revision` invalidates presentation caches; it is not a complete domain-change journal. There are no deltas yet.
+- `round` is `Data.Round`; `player_regime` is active `Data.Turn`.
+- Map width/height are counts from array lengths; original fields are inclusive upper bounds. Coordinate convention is `odd-q`: odd columns are half a hex lower. Original large hex bounds are 128×96, column advance 106, row advance 96.
+- Hex visibility is `visible`, `remembered`, or `unknown`. Unknown terrain is -1; remembered terrain/owner use original last-known accessors. Only visible hexes include settlement/roads/rivers.
+- Roads/rivers contain six indices (-1 absent), ordered N, NE, SE, S, SW, NW. Original facings are 1–6; JSON arrays are 0–5.
+- Unit entries cover current-player formations on the requested map, excluding templates/off-map entries. Fields include index, name, regime, x/y, is_hq, move_ap_spent, and remaining `ap` from the original calculation. No hidden enemy units are published. The full original canvas preserves the engine's visible-enemy display.
+- Regime definitions currently cover the active player; other known owners in the secondary map use generic styling. Full-canvas graphics use the original display.
+
+Compatibility is checked by exact executable SHA-256 and assembly version. An update requires inspecting and validating its hooks; changing only the version check is insufficient.

@@ -1,0 +1,22 @@
+{
+  "type": "snapshot",
+  "protocol": 1,
+  "source": "synthetic",
+  "snapshot_id": 1,
+  "game_version": "example",
+  "round": 1,
+  "player_regime": 0,
+  "read_only": true,
+  "map": {"index": 0, "name": "Protocol example", "width": 3, "height": 2, "wrap_x": false, "coordinates": "odd-q"},
+  "terrains": [{"index": 0, "name": "Plains"}, {"index": 1, "name": "Sea"}],
+  "regimes": [{"index": 0, "name": "Example regime", "color": [100, 150, 180]}],
+  "hexes": [
+    {"x": 0, "y": 0, "terrain": 0, "regime": 0, "visibility": "visible", "roads": [-1, -1, -1, 0, -1, -1], "rivers": [-1, -1, -1, -1, -1, -1], "location": "Example town"},
+    {"x": 1, "y": 0, "terrain": 0, "regime": 0, "visibility": "visible"},
+    {"x": 2, "y": 0, "terrain": 1, "regime": -1, "visibility": "remembered"},
+    {"x": 0, "y": 1, "terrain": 0, "regime": 0, "visibility": "visible", "roads": [0, -1, -1, -1, -1, -1]},
+    {"x": 1, "y": 1, "terrain": -1, "regime": -1, "visibility": "unknown"},
+    {"x": 2, "y": 1, "terrain": -1, "regime": -1, "visibility": "unknown"}
+  ],
+  "units": [{"index": 0, "name": "Example formation", "regime": 0, "x": 0, "y": 0, "is_hq": true, "move_ap_spent": 0}]
+}
