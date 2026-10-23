@@ -23,7 +23,7 @@ func present(data: Dictionary) -> void:
 		picker.access = FileDialog.ACCESS_FILESYSTEM
 		picker.file_mode = FileDialog.FILE_MODE_SAVE_FILE if data.get("save", false) else FileDialog.FILE_MODE_OPEN_FILE
 		var filters: Array = str(data.get("filter", "")).split("|")
-		for i in range(0, filters.size() - 1, 2): picker.add_filter(str(filters[i + 1]), str(filters[i]))
+		for i in range(0, filters.size() - 1, 2): picker.add_filter(str(filters[i]), str(filters[i + 1]))
 		var directory := str(data.get("directory", "")).replace("\\", "/")
 		if directory.begins_with("Z:"): directory = directory.substr(2)
 		elif directory.begins_with("C:"): directory = runtime_dir.path_join("compatdata/pfx/drive_c").path_join(directory.substr(3))
@@ -126,6 +126,10 @@ func present(data: Dictionary) -> void:
 			control.add_theme_font_size_override("font_size", 18)
 			contents.add_child(control)
 			fields[str(entry.id)] = control
+	window.window_input.connect(func(event):
+		if event is InputEventKey and event.pressed and event.keycode == KEY_ESCAPE:
+			_close_requested()
+			window.set_input_as_handled())
 	window.close_requested.connect(_close_requested)
 	window.popup_centered()
 

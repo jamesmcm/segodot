@@ -1,0 +1,616 @@
+extends Control
+## Default frontend: native map and the original controller's own screen layout,
+## artwork, text and hit regions. No bitmap frame polling and no screen composition.
+
+const Bridge = preload("res://scripts/bridge_client.gd")
+const World = preload("res://scripts/world_snapshot.gd")
+const HexMap = preload("res://scripts/hex_map.gd")
+const Hud = preload("res://scripts/native_hud.gd")
+const EngineHost = preload("res://scripts/engine_host.gd")
+const NativeDialog = preload("res://scripts/native_dialog.gd")
+const StrategicMap = preload("res://scripts/strategic_map.gd")
+const Minimap = preload("res://scripts/minimap.gd")
+const AudioManager = preload("res://scripts/audio_manager.gd")
+const Reports = preload("res://scripts/battle_reports.gd")
+
+var bridge: Node
+var input_bridge: Node
+var dialog_bridge: Node
+var audio_bridge: Node
+var report_bridge: Node
+var ui_bridge: Node
+var frame_bridge: Node
+var engine_host: Node
+var native_dialog: Node
+var audio_manager: Node
+var report_panel: Window
+var map_view: Control
+var hud: Control
+var minimap: Control
+var cinematic: TextureRect
+var strategic_map: Control
+var toast: Label
+var settings := ConfigFile.new()
+var wasd_pan := false
+const SETTINGS_PATH := "user://segodot.cfg"
+var toast_until := 0
+
+var world: RefCounted
+var ui: Dictionary = {}
+var actions: Array = []
+var held_keys: Dictionary = {}
+var connection_path := ""
+var snapshot_path := ""
+
+var ui_cursor := 0
+var next_events := 0
+var next_ui := 0
+var next_dialog := 0
+var next_audio := 0
+var next_report := 0
+var next_frame := 0
+var cinematic_frame_id := ""
+var dialog_answer: Dictionary = {}
+
+var want_world := false
+var want_counters := false
+var last_logistics := -1
+var want_manifest := false
+var manifest_context := ""
+var manifest: Dictionary = {}
+var last_snapshot_revision := ""
+var selected := Vector2i(-1, -1)
+var selected_unit := -1
+
+var hover_wanted := Vector2i(-1, -1)
+var hover_sent := Vector2i(-2, -2)
+var hover_pending := false
+var next_hover := 0
+var order_active := false
+
+var resize_pending := false
+var next_resize_check := 0
+var resize_deadline := 0
+var busy_active := false
+var next_connect := 0
+
+func _ready() -> void:
+	get_viewport().content_scale_mode = Window.CONTENT_SCALE_MODE_DISABLED
+	get_viewport().content_scale_size = Vector2i.ZERO
+	DisplayServer.window_set_title("Shadow Empire")
+	Engine.max_fps = 60
+	connection_path = ProjectSettings.globalize_path("res://../.local/connection.json")
+	var args := OS.get_cmdline_user_args()
+	for i in range(args.size() - 1):
+		if args[i] == "--connection": connection_path = args[i + 1]
+		elif args[i] == "--snapshot": snapshot_path = args[i + 1]
+	_load_settings()
+	_build_ui()
+	bridge = _channel()
+	input_bridge = _channel()
+	dialog_bridge = _channel()
+	audio_bridge = _channel()
+	report_bridge = _channel()
+	ui_bridge = _channel()
+	frame_bridge = _channel()
+	bridge.authenticated.connect(_authenticated)
+	bridge.response.connect(_response)
+	input_bridge.response.connect(_response)
+	dialog_bridge.response.connect(func(command, data):
+		if command == "get_dialog": native_dialog.present(data)
+		elif command == "dialog_action": next_dialog = 0; next_ui = 0)
+	audio_bridge.response.connect(func(command, data): audio_manager.accept_events(data))
+	report_bridge.response.connect(func(command, data): report_panel.accept_feed(data))
+	frame_bridge.response.connect(func(_command, data): _accept_cinematic(data))
+	ui_bridge.response.connect(func(command, data):
+		ui_cursor = int(data.get("latest", ui_cursor))
+		for event: Dictionary in data.get("events", []): _apply_ui_event(str(event.get("kind", ""))))
+	engine_host = EngineHost.new()
+	add_child(engine_host)
+	engine_host.connection_ready.connect(func(_path): bridge.connect_bridge(connection_path))
+	engine_host.startup_failed.connect(_error)
+	if snapshot_path.is_empty():
+		engine_host.start(connection_path, args.has("--managed-engine"))
+	else:
+		var data: Variant = JSON.parse_string(FileAccess.get_file_as_string(snapshot_path))
+		if data is Dictionary: _accept_world(data)
+		_toast("Recorded map · read only", 100000)
+	get_window().focus_exited.connect(_release_keys)
+
+func _build_ui() -> void:
+	var background := ColorRect.new()
+	background.color = Color("0b1016")
+	background.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	background.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	add_child(background)
+	map_view = HexMap.new()
+	map_view.gameplay_input = true
+	map_view.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	map_view.hex_clicked.connect(_hex_clicked)
+	map_view.hex_hovered.connect(_map_hovered)
+	map_view.mouse_exited.connect(_clear_hover)
+	add_child(map_view)
+	map_view.grab_focus()
+	map_view.wasd_panning = wasd_pan
+	map_view.visible = false
+	hud = Hud.new()
+	hud.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	hud.action.connect(_action)
+	hud.pointer_blocked.connect(_clear_hover)
+	cinematic = TextureRect.new()
+	cinematic.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	cinematic.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	cinematic.stretch_mode = TextureRect.STRETCH_SCALE
+	cinematic.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	cinematic.visible = false
+	add_child(cinematic)
+	add_child(hud)
+	toast = Label.new()
+	toast.set_anchors_preset(Control.PRESET_CENTER_TOP)
+	toast.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	toast.position = Vector2(0, 96)
+	toast.size = Vector2(720, 44)
+	toast.add_theme_font_size_override("font_size", 17)
+	toast.add_theme_color_override("font_color", Color("f6e3b0"))
+	toast.add_theme_color_override("font_outline_color", Color("15100a"))
+	toast.add_theme_constant_override("outline_size", 6)
+	toast.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	toast.visible = false
+	add_child(toast)
+	minimap = Minimap.new()
+	map_view.add_child(minimap)
+	minimap.navigate.connect(func(coord): map_view.center_on(coord))
+	minimap.hide()
+	strategic_map = StrategicMap.new()
+	strategic_map.camera_requested.connect(func(coord): map_view.center_on(coord))
+	strategic_map.original_requested.connect(func(): _system("diplomacy"))
+	add_child(strategic_map)
+	native_dialog = NativeDialog.new()
+	add_child(native_dialog)
+	native_dialog.action.connect(func(arguments): dialog_answer = arguments)
+	audio_manager = AudioManager.new()
+	add_child(audio_manager)
+	report_panel = Reports.new()
+	add_child(report_panel)
+
+func _channel() -> Node:
+	var channel := Bridge.new()
+	add_child(channel)
+	channel.failed.connect(func(message):
+		# Conditional presentation reads can race a controller/timer revision. Their
+		# structured handler schedules a fresh snapshot; they are not user errors.
+		if channel.get_meta("presentation_failure", false):
+			channel.set_meta("presentation_failure", false)
+			return
+		_error(message))
+	channel.command_failed.connect(func(command, code, message):
+		# Presentation polls are expected to be rejected while the AI owns the simulation;
+		# do not cover the turn playback frame with a repeating busy toast.
+		var presentation: bool = command in ["get_native_ui", "get_snapshot", "get_render_manifest", "get_map_counters", "get_cinematic_frame"]
+		channel.set_meta("presentation_failure", presentation and (code in ["busy", "not_ready"] or (command == "get_map_counters" and code == "stale_context")))
+		if command == "get_map_counters" and code == "stale_context":
+			want_world = true
+			want_counters = false
+		if command == "get_map_counters" and code in ["busy", "not_ready"]: want_counters = true
+		if code in ["stale_ui", "stale_context", "busy", "not_ready"]: next_ui = 0)
+	return channel
+
+func _authenticated(_info: Dictionary) -> void:
+	var directory := str(bridge.config.get("asset_dir", ""))
+	# Source artwork/fonts are independent of the terrain manifest. The menu has no saved
+	# world yet, but its windows still need the installed graphics.
+	map_view.set_asset_dir(directory)
+	hud.set_assets(map_view.assets, directory)
+	if not ui.is_empty(): hud.set_state(ui, ui.get("panels", []))
+	for channel: Node in [input_bridge, dialog_bridge, audio_bridge, report_bridge, ui_bridge, frame_bridge]:
+		channel.connect_bridge(connection_path)
+	audio_manager.configure(bridge.config)
+	native_dialog.runtime_dir = str(bridge.config.get("runtime_dir", ""))
+
+func _process(_delta: float) -> void:
+	var now := Time.get_ticks_msec()
+	if input_bridge != null and input_bridge.is_authenticated and input_bridge.pending.is_empty() and bridge.pending.is_empty():
+		if not actions.is_empty():
+			var action: Dictionary = actions.pop_front()
+			if action.get("command", "native_action") == "native_action":
+				if action.get("kind") == "key" or (action.get("kind") in ["hex", "system"] and action.get("_display_screen", "") == ui.get("screen", "")):
+					action["state_id"] = ui.get("state_id", "")
+			action.erase("_display_screen")
+			var command: String = action.get("command", "native_action")
+			action.erase("command")
+			input_bridge.request(command, action)
+		elif hover_pending:
+			hover_pending = false
+			var target: Vector2i = hover_wanted
+			if target != hover_sent:
+				hover_sent = target
+				input_bridge.request("hover_hex", {"x": target.x, "y": target.y})
+	if bridge != null and not bridge.is_authenticated and not bridge.connecting and now >= next_connect:
+		# A launcher host can still be loading its save when the window appears. Retry the
+		# loopback connection instead of leaving the frontend on a dead snapshot screen.
+		next_connect = now + 1000
+		bridge.connect_bridge(connection_path)
+	if bridge != null and bridge.is_authenticated and bridge.pending.is_empty() and input_bridge.pending.is_empty():
+		if want_manifest and ui.get("ready", false):
+			want_manifest = false
+			bridge.request("get_render_manifest")
+		elif want_world and ui.get("ready", false):
+			want_world = false
+			bridge.request("get_snapshot")
+		elif want_counters and world != null and ui.get("ready", false) and not ui.get("busy", false):
+			want_counters = false
+			bridge.request("get_map_counters", {"context": world.data.context, "graphics_revision": world.data.graphics_revision})
+		elif now >= next_ui:
+			next_ui = now + (140 if order_active or ui.get("busy", false) else 800)
+			bridge.request("get_native_ui")
+	if dialog_bridge != null and dialog_bridge.is_authenticated and dialog_bridge.pending.is_empty():
+		if not dialog_answer.is_empty():
+			dialog_bridge.request("dialog_action", dialog_answer)
+			dialog_answer = {}
+		elif now >= next_dialog:
+			next_dialog = now + 100
+			dialog_bridge.request("get_dialog")
+	if audio_bridge != null and audio_bridge.is_authenticated and audio_bridge.pending.is_empty() and now >= next_audio:
+		next_audio = now + 50
+		audio_bridge.request("get_audio_events", {"after": audio_manager.last_sequence})
+	if report_bridge != null and report_bridge.is_authenticated and report_bridge.pending.is_empty() and now >= next_report:
+		next_report = now + 500
+		report_bridge.request("get_live_reports", {"after": report_panel.latest, "epoch": report_panel.epoch})
+	if ui_bridge != null and ui_bridge.is_authenticated and ui_bridge.pending.is_empty() and now >= next_events:
+		next_events = now + 250
+		ui_bridge.request("get_ui_events", {"after": ui_cursor})
+	if frame_bridge != null and frame_bridge.is_authenticated and frame_bridge.pending.is_empty() and now >= next_frame and _has_cinematic_screen():
+		next_frame = now + (100 if bool(ui.get("busy", false)) else 140)
+		frame_bridge.request("get_cinematic_frame", {"last_frame_id": cinematic_frame_id})
+	if world != null and minimap.visible:
+		minimap.map.native_view_rect = Rect2(-map_view.pan / map_view.zoom, map_view.size / map_view.zoom)
+		minimap.map.marker_layer.queue_redraw()
+	if toast.visible and now >= toast_until:
+		toast.visible = false
+	if now >= next_resize_check:
+		next_resize_check = now + 750
+		_maybe_resize()
+
+func _has_cinematic_screen() -> bool:
+	return str(ui.get("screen", "")) in ["DynamicCinematicsScreenClass", "CinematicsScreenClass", "HistoryScreenClass2", "GameLoopScreenClass2"]
+
+func _accept_cinematic(data: Dictionary) -> void:
+	if str(data.get("screen", "")) != str(ui.get("screen", "")) or data.get("context", "") != ui.get("context", ""): return
+	if bool(data.get("unchanged", false)): return
+	var png := str(data.get("png", ""))
+	if png.is_empty():
+		cinematic.visible = false
+		return
+	var image := Image.new()
+	if image.load_png_from_buffer(Marshalls.base64_to_raw(png)) != OK:
+		return
+	var texture := ImageTexture.create_from_image(image)
+	cinematic_frame_id = str(data.get("frame_id", ""))
+	cinematic.texture = texture
+	cinematic.visible = true
+	# Progress/history screens have no interactive native panels while the original renderer
+	# owns the animation; keep the HUD out of the way. Event/Vidcom screens keep their tabs
+	# and Continue control above the composed frame.
+	var current_screen := str(ui.get("screen", ""))
+	hud.visible = current_screen != "HistoryScreenClass2"
+	map_view.visible = false
+
+func _response(command: String, data: Dictionary) -> void:
+	match command:
+		"get_native_ui": _accept_ui(data)
+		"native_action":
+			if data.get("ui") is Dictionary: _accept_ui(data.ui)
+			next_ui = 0
+		"get_snapshot": _accept_world(data)
+		"get_map_counters":
+			var counter_error: String = map_view.accept_counters(data)
+			if counter_error.is_empty():
+				minimap.map.accept_counters(data)
+				strategic_map.map_view.accept_counters(data)
+			else: _error(counter_error)
+		"get_render_manifest":
+			manifest = data
+			var directory := str(bridge.config.get("asset_dir", ""))
+			var error: String = map_view.accept_manifest(data, directory)
+			minimap.accept_manifest(data, directory)
+			strategic_map.accept_manifest(data, directory)
+			# The art resolver only exists after the manifest; rebuild any panels that were
+			# laid out before source images could be resolved.
+			hud.set_assets(map_view.assets, directory)
+			if not ui.is_empty(): hud.set_state(ui, ui.get("panels", []))
+			if not error.is_empty(): _error(error)
+		"hover_hex":
+			hover_pending = false
+			if world != null: map_view.set_path(data)
+		"select_unit": want_world = true; next_ui = 0
+		"load_save":
+			world = null
+			map_view.visible = false
+			map_view.clear_world()
+			minimap.set_world(null)
+			strategic_map.set_world(null)
+			manifest_context = ""
+			next_ui = 0
+
+func _accept_ui(data: Dictionary) -> void:
+	ui = data
+	var audio: Dictionary = data.get("audio", {})
+	if audio.is_empty():
+		audio = {"music": bool(data.get("music", false)), "sound": true, "volume": 70, "volume2": 70}
+	audio_manager.apply_state(audio)
+	var panels: Array = data.get("panels", [])
+	hud.set_state(data, panels)
+	if str(data.get("screen", "")) != "HistoryScreenClass2" and not hud.visible:
+		hud.visible = true
+	if not _has_cinematic_screen():
+		cinematic.visible = false
+		cinematic_frame_id = ""
+		if not hud.visible: hud.visible = true
+		if world != null and not map_view.visible: map_view.visible = true
+	else:
+		map_view.visible = false
+	var hud_data: Dictionary = data.get("hud", {})
+	var layers: Dictionary = hud_data.get("layers", {})
+	if not layers.is_empty():
+		map_view.set_layers(layers)
+		var logistics := int(layers.get("logistics", 0))
+		if logistics != last_logistics:
+			last_logistics = logistics
+			# The overlay values ship with the snapshot, so fetch them after a layer toggle.
+			want_world = true
+	if bool(data.get("busy", false)):
+		if not busy_active:
+			busy_active = true
+			_toast("Processing turn…", 100000)
+	elif busy_active:
+		busy_active = false
+		if toast.visible: toast.visible = false
+	order_active = int(data.get("order_type", 0)) > 0
+	if not order_active:
+		if map_view.path_points.size() > 0: map_view.clear_path()
+		_clear_hover()
+	_layout_hud_insets(panels)
+	if data.get("ready", false) and not bool(data.get("busy", false)) and str(data.get("graphics_revision", "")) != last_snapshot_revision:
+		want_world = true
+	selected_unit = int(data.get("hud", {}).get("selected_unit", -1))
+	var selected_hex: Array = hud_data.get("selected_hex", [])
+	if selected_hex.size() == 2:
+		var coord := Vector2i(int(selected_hex[0]), int(selected_hex[1]))
+		if map_view.selected != coord:
+			map_view.selected = coord
+			map_view.marker_layer.queue_redraw()
+	if map_view.selected_unit != selected_unit:
+		map_view.selected_unit = selected_unit
+		for child: Node2D in map_view.overlay_root.get_children(): child.queue_redraw()
+	if not data.get("native", false):
+		_error("Restart the engine with the native interface enabled.")
+
+func _layout_hud_insets(panels: Array) -> void:
+	var right := 201.0
+	var bottom := 320.0
+	for panel: Dictionary in panels:
+		var name := str(panel.get("name", ""))
+		var pos: Array = panel.get("position", [0, 0])
+		var size: Array = panel.get("size", [0, 0])
+		if name == "RightSideBar":
+			var canvas_width := float(ui.get("canvas", [1920])[0])
+			right = maxf(24.0, canvas_width - float(pos[0]) + 12.0)
+		elif name in ["PlayExtraWindowClass2", "UdsOrderWindowClass"]:
+			var canvas_height := float(ui.get("canvas", [0, 1080])[1])
+			bottom = maxf(bottom, canvas_height - float(pos[1]) + 8.0)
+	if minimap != null and (not is_equal_approx(minimap.inset_right, right) or not is_equal_approx(minimap.inset_bottom, bottom)):
+		minimap.inset_right = right
+		minimap.inset_bottom = bottom
+		minimap.layout()
+
+func _accept_world(data: Dictionary) -> void:
+	var next := World.new()
+	var error: String = next.load_snapshot(data)
+	if not error.is_empty(): _error(error); return
+	var first: bool = world == null or str(world.data.context).get_slice(":", 0) != str(data.get("context", "")).get_slice(":", 0) or world.data.map != data.get("map", {})
+	world = next
+	last_snapshot_revision = str(data.get("graphics_revision", ""))
+	map_view.visible = true
+	map_view.set_world(world)
+	want_counters = true
+	minimap.set_world(world)
+	strategic_map.set_world(world)
+	if manifest_context != str(data.get("context", "")):
+		manifest_context = str(data.get("context", ""))
+		want_manifest = bridge != null and bridge.is_authenticated
+	elif not manifest.is_empty():
+		map_view.assets.configure_units(world)
+		strategic_map.map_view.assets.configure_units(world)
+	if first:
+		var camera: Array = data.get("camera", [])
+		if camera.size() == 3:
+			map_view.zoom = 0.25 if int(camera[2]) < 0 else 0.5 if int(camera[2]) == 0 else 1.0
+			map_view.pan = (Vector2(64,48) - Vector2(float(camera[0]) * 106.0, float(camera[1]) * 96.0)) * map_view.zoom
+			map_view._update_camera()
+		selected_unit = int(data.get("selected_unit", -1))
+		for coord: Vector2i in world.units:
+			for unit: Dictionary in world.units[coord]:
+				if int(unit.index) == selected_unit:
+					selected = coord
+					if camera.size() != 3:
+						map_view.zoom = 0.8
+						map_view.center_on(coord)
+
+func _hex_clicked(coord: Vector2i, button: int) -> void:
+	selected = coord
+	_clear_hover()
+	_action({"kind": "hex", "x": coord.x, "y": coord.y, "button": button})
+
+func _map_hovered(coord: Vector2i) -> void:
+	if int(ui.get("order_type", 0)) <= 0:
+		return
+	if coord == hover_wanted: return
+	hover_wanted = coord
+	hover_pending = true
+
+func _clear_hover() -> void:
+	hover_wanted = Vector2i(-1, -1)
+	if hover_sent == Vector2i(-1, -1): return
+	hover_pending = true
+	if map_view != null: map_view.set_hover(Vector2i(-1, -1))
+
+func _maybe_resize() -> void:
+	var now := Time.get_ticks_msec()
+	if resize_pending:
+		if now < resize_deadline: return
+		resize_pending = false
+	if bridge == null or not bridge.is_authenticated: return
+	if not ui.get("ready", false) or ui.get("busy", false) or int(ui.get("order_type", 0)) > 0: return
+	if str(ui.get("screen", "")) not in ["PlayScreenClass", "PlayScreenClass2"]: return
+	var canvas: Array = ui.get("canvas", [])
+	if canvas.size() != 2: return
+	var target := Vector2i(clampi(int(size.x), 1280, 3840), clampi(int(size.y), 768, 2160))
+	if absi(target.x - int(canvas[0])) < 3 and absi(target.y - int(canvas[1])) < 3: return
+	resize_pending = true
+	resize_deadline = Time.get_ticks_msec() + 4000
+	var operation := {"command": "resize_canvas", "width": target.x, "height": target.y,
+		"operation_id": Crypto.new().generate_random_bytes(16).hex_encode(), "context": ui.get("context", "")}
+	actions.append(operation)
+
+func _action(arguments: Dictionary) -> void:
+	# The minimap is a local camera overlay. The S.MAP button uses the original strategic
+	# controller and all its filters; F4 remains the freely zoomable camera overview.
+	if arguments.get("kind") == "click":
+		var label := str(arguments.get("label", "")).to_upper()
+		if label == "MINIMAP":
+			minimap.visible = not minimap.visible
+			return
+	if not ui.get("writable", false): _error("Wait for the current operation to finish."); return
+	if actions.size() >= 64: _error("Waiting for the engine to process input…"); return
+	arguments["operation_id"] = Crypto.new().generate_random_bytes(16).hex_encode()
+	arguments["context"] = ui.get("context", "")
+	arguments["_display_screen"] = ui.get("screen", "")
+	if not arguments.has("state_id"): arguments["state_id"] = ui.get("state_id", "")
+	actions.append(arguments)
+	if arguments.get("command", "native_action") == "resize_canvas": resize_pending = true
+
+func _key(code: int) -> void:
+	_action({"kind": "key", "key": code, "pressed": true})
+	_action({"kind": "key", "key": code, "pressed": false})
+
+func _system(system: String) -> void: _action({"kind": "system", "system": system})
+
+func _load_settings() -> void:
+	settings.load(SETTINGS_PATH)
+	wasd_pan = bool(settings.get_value("input", "wasd_pan", false))
+
+func _save_settings() -> void:
+	settings.set_value("input", "wasd_pan", wasd_pan)
+	settings.save(SETTINGS_PATH)
+
+func _apply_ui_event(action: String) -> void:
+	match action:
+		"wasd_pan":
+			wasd_pan = not wasd_pan
+			map_view.wasd_panning = wasd_pan
+			map_view.navigation_keys.clear()
+			_save_settings()
+			_toast("WASD map panning " + ("on · Attack moved to X" if wasd_pan else "off · Attack restored to A"), 5000)
+		"load_save": _load_save()
+		"reflow": _maybe_resize()
+		"fullscreen":
+			DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_WINDOWED if DisplayServer.window_get_mode() == DisplayServer.WINDOW_MODE_FULLSCREEN else DisplayServer.WINDOW_MODE_FULLSCREEN)
+		"native_map": _key(27)
+		"strategic_map": strategic_map.hide() if strategic_map.visible else strategic_map.open()
+		"minimap": minimap.visible = not minimap.visible
+		"battle_reports": report_panel.popup_centered()
+		"music": _action({"command": "set_audio", "music": not bool(ui.get("music", false))})
+		"refresh": want_world = true; next_ui = 0
+		"reconnect": ui_cursor = 0; bridge.connect_bridge(connection_path)
+		"snapshot":
+			if world == null: return
+			var picker := FileDialog.new()
+			picker.access = FileDialog.ACCESS_FILESYSTEM
+			picker.file_mode = FileDialog.FILE_MODE_SAVE_FILE
+			picker.add_filter("*.json", "World snapshot")
+			picker.file_selected.connect(func(path):
+				var file := FileAccess.open(path, FileAccess.WRITE)
+				if file != null: file.store_string(JSON.stringify(world.data, "  "))
+				picker.queue_free())
+			picker.canceled.connect(picker.queue_free)
+			add_child(picker)
+			picker.popup_centered_ratio(0.7)
+
+func _unhandled_input(event: InputEvent) -> void:
+	if not event is InputEventKey or event.echo: return
+	if event.pressed and event.keycode == KEY_F4 and not event.ctrl_pressed:
+		if strategic_map.visible: strategic_map.hide()
+		else: strategic_map.open()
+		get_viewport().set_input_as_handled()
+		return
+	if event.pressed and event.keycode == KEY_ESCAPE and strategic_map.visible:
+		strategic_map.hide()
+		get_viewport().set_input_as_handled()
+		return
+	if event.pressed and event.keycode == KEY_F8:
+		minimap.visible = not minimap.visible
+		get_viewport().set_input_as_handled()
+		return
+	if event.pressed and event.ctrl_pressed and event.keycode == KEY_M:
+		minimap.visible = not minimap.visible
+		get_viewport().set_input_as_handled()
+		return
+	if event.pressed and event.ctrl_pressed and event.keycode == KEY_S:
+		_action({"kind": "save"})
+		get_viewport().set_input_as_handled()
+		return
+	var focus := get_viewport().gui_get_focus_owner()
+	if focus is LineEdit or focus is TextEdit or is_instance_valid(native_dialog.window): return
+	if wasd_pan and event.keycode in [KEY_W, KEY_A, KEY_S, KEY_D]:
+		if event.pressed: map_view.navigation_keys[event.keycode] = true
+		else: map_view.navigation_keys.erase(event.keycode)
+		get_viewport().set_input_as_handled()
+		return
+	if wasd_pan and event.keycode == KEY_X:
+		# Attack was on A; it moves to X while WASD pans the map.
+		_action({"kind": "key", "key": 65, "pressed": event.pressed})
+		get_viewport().set_input_as_handled()
+		return
+	var keys := {KEY_ESCAPE: 27, KEY_ENTER: 13, KEY_KP_ENTER: 13, KEY_TAB: 9, KEY_SHIFT: 16, KEY_CTRL: 17, KEY_ALT: 18, KEY_DELETE: 46,
+		KEY_BACKSPACE: 8, KEY_PAGEUP: 33, KEY_PAGEDOWN: 34, KEY_HOME: 36, KEY_END: 35,
+		KEY_EQUAL: 187, KEY_PLUS: 187, KEY_MINUS: 189, KEY_UNDERSCORE: 189, KEY_COMMA: 188, KEY_PERIOD: 190,
+		KEY_SLASH: 191, KEY_BACKSLASH: 220, KEY_BRACKETLEFT: 219, KEY_BRACKETRIGHT: 221, KEY_APOSTROPHE: 222,
+		KEY_SEMICOLON: 186, KEY_QUOTELEFT: 192, KEY_KP_ADD: 107, KEY_KP_SUBTRACT: 109, KEY_KP_MULTIPLY: 106, KEY_KP_DIVIDE: 111, KEY_KP_PERIOD: 110}
+	var code: int = keys.get(event.keycode, int(event.keycode))
+	if event.keycode >= KEY_KP_0 and event.keycode <= KEY_KP_9: code = 96 + int(event.keycode - KEY_KP_0)
+	if event.keycode >= KEY_F1 and event.keycode <= KEY_F12: code = 112 + int(event.keycode - KEY_F1)
+	if code < 8 or code > 255: return
+	if event.pressed: held_keys[code] = true
+	else: held_keys.erase(code)
+	var action := {"kind": "key", "key": code, "pressed": event.pressed}
+	if event.pressed and event.unicode >= 32: action["text"] = char(event.unicode)
+	_action(action)
+	get_viewport().set_input_as_handled()
+
+func _release_keys() -> void:
+	map_view.navigation_keys.clear()
+	for code: int in held_keys: _action({"kind": "key", "key": code, "pressed": false})
+	held_keys.clear()
+
+func _load_save() -> void:
+	var picker := FileDialog.new()
+	picker.access = FileDialog.ACCESS_FILESYSTEM
+	picker.file_mode = FileDialog.FILE_MODE_OPEN_FILE
+	picker.add_filter("*.se1", "Shadow Empire saves")
+	if bridge != null and bridge.config.has("save_dir"): picker.current_dir = str(bridge.config.save_dir)
+	picker.file_selected.connect(func(path):
+		var arguments := {"command": "load_save", "save_path": path, "operation_id": Crypto.new().generate_random_bytes(16).hex_encode()}
+		actions.append(arguments)
+		picker.queue_free())
+	picker.canceled.connect(picker.queue_free)
+	add_child(picker)
+	picker.popup_centered_ratio(0.8)
+
+func _error(message: String) -> void:
+	push_warning(message)
+	_toast(message, 6000)
+
+func _toast(message: String, duration := 3500) -> void:
+	toast.text = message
+	toast.visible = true
+	toast_until = Time.get_ticks_msec() + duration

@@ -9,8 +9,8 @@ namespace Segodot.Bridge
     {
         internal const string SupportedVersion = "1.0.9669.24910";
         internal const string SupportedHash = "50a932e6f9f097452f2cdbc6bb5d22eb03263d469daf814553800cb42e855cd7";
-        internal static readonly string[] Commands = { "get_render_manifest", "get_live_reports", "get_audio_events", "get_ui_events", "get_runtime_info", "get_world_summary", "get_snapshot", "get_hex_details",
-            "get_ui_frame", "get_map_tiles", "get_map_counters", "get_systems", "get_operation", "load_save",
+        internal static readonly string[] Commands = { "get_native_ui", "native_action", "get_render_manifest", "get_live_reports", "get_audio_events", "get_ui_events", "get_runtime_info", "get_world_summary", "get_snapshot", "get_hex_details",
+            "get_ui_frame", "get_map_tiles", "get_map_counters", "get_systems", "get_operation", "load_save", "get_cinematic_frame",
             "ui_input", "open_system", "select_unit", "move_unit", "get_dialog", "dialog_action", "resize_canvas", "set_audio" };
         private static long sequence;
 
@@ -49,6 +49,7 @@ namespace Segodot.Bridge
         internal static object Execute(GameClass game, Form1 form, Dictionary<string, object> request)
         {
             string command = Convert.ToString(request["command"]);
+            if (command == "get_native_ui") return NativeUi.Get(game, form);
             if (command == "get_render_manifest") return RenderManifest.Get(game, form);
             if (command == "get_live_reports") return ReportFeed.Query(request);
             if (command == "get_runtime_info")
@@ -166,6 +167,7 @@ namespace Segodot.Bridge
                 "round", game.Data.Round, "player_regime", player, "read_only", !Workspace.AllowWrite,
                 "context", Workspace.Context(game), "graphics_revision", Workspace.GraphicsRevision,
                 "selected_unit", game.EditObj.UnitSelected,
+                "camera", new[] { game.CornerX, game.CornerY, game.EditObj.Zoom },
                 "map", Obj("index", mapIndex, "name", map.Name, "width", map.HexObj.GetLength(0),
                     "height", map.HexObj.GetLength(1), "wrap_x", map.MapLoop, "coordinates", "odd-q"),
                 "terrains", terrains, "regimes", regimes,
@@ -181,6 +183,8 @@ namespace Segodot.Bridge
             var result = Obj("x", x, "y", y, "visibility", visibility, "terrain", terrain,
                 "regime", visible ? hex.Regime : terrain >= 0 ? hex.get_LastReg(player) : -1,
                 "sprite", visible ? hex.SpriteNr : terrain >= 0 ? hex.get_LastSpr(player) : -1);
+            int logistics = LogisticsValue(game, hex);
+            if (logistics >= 0) result["logistics"] = logistics;
             if (visible)
             {
                 result["name"] = hex.Name ?? "";
@@ -189,11 +193,35 @@ namespace Segodot.Bridge
                 int location = hex.Location;
                 if (location >= 0 && location <= game.Data.LocCounter && location < game.Data.LocObj.Length
                     && game.Data.LocObj[location] != null)
+                {
                     result["location"] = game.Data.LocObj[location].Name;
+                    result["is_city"] = game.Data.LocTypeObj[game.Data.LocObj[location].Type].MaxProd > 0;
+                }
             }
             return result;
         }
 
+        internal static int LogisticsMode(GameClass game)
+        {
+            var edit = game.EditObj;
+            if (edit.layerLisAvailable) return 1;
+            if (edit.layerLisUsed) return 2;
+            if (edit.layerLisTotal) return 3;
+            if (edit.layerLisBottlenecks) return 4;
+            if (edit.layerLisPreview) return 5;
+            return 0;
+        }
+        internal static int LogisticsValue(GameClass game, HexClass hex)
+        {
+            int mode = LogisticsMode(game);
+            if (mode == 0) return -1;
+            int[] values = mode == 1 ? hex.LISpoints : mode == 2 ? hex.LIShistory
+                : mode == 3 ? hex.LIStotalHistory : mode == 4 ? hex.LIStotalHistory : hex.tempPreviewLIS;
+            if (values == null || values.Length < 7) return -1;
+            int value = values[6];
+            if (mode == 4) value = Math.Max(0, hex.LIStotalHistory[6] - hex.LIShistory[6]);
+            return Math.Max(0, value);
+        }
         private static object Contacts(GameClass game, int mapIndex)
         {
             var contacts = new List<object>();
@@ -203,7 +231,21 @@ namespace Segodot.Bridge
                 if (unit == null || unit.Regime < 0 || unit.Regime == game.Data.Turn || unit.Map != mapIndex
                     || unit.PreDef != -1 || unit.X < 0 || unit.Y < 0 || unit.OnBoard >= 0) continue;
                 if (game.HandyFunctionsObj.CanWeSeeUnit(i, game.Data.Turn) < 1) continue;
-                contacts.Add(Obj("x", unit.X, "y", unit.Y, "regime", unit.Regime));
+                var contact = Obj("x", unit.X, "y", unit.Y, "regime", unit.Regime, "index", i,
+                    "identified", unit.Identified, "spotted", unit.Spotted);
+                if (unit.Identified)
+                {
+                    int symbol = -1;
+                    if (unit.SFCount >= 0)
+                    {
+                        int type = game.Data.SFObj[unit.SFList[0]].Type;
+                        if (type >= 0) symbol = game.Data.SFTypeObj[type].SymbolSpriteID;
+                    }
+                    contact["name"] = unit.Name;
+                    contact["is_hq"] = unit.IsHQ;
+                    contact["sprite_path"] = symbol >= 0 ? BitmapStore.MakeBigString(BitmapStore.GetFileName(symbol)).Replace('\\', '/') : "";
+                }
+                contacts.Add(contact);
             }
             return contacts;
         }
@@ -216,8 +258,15 @@ namespace Segodot.Bridge
                 var unit = game.Data.UnitObj[i];
                 if (unit == null || unit.Regime != game.Data.Turn || unit.Map != mapIndex || unit.PreDef != -1
                     || unit.X < 0 || unit.Y < 0 || (x >= 0 && (unit.X != x || unit.Y != y))) continue;
+                int symbol = -1;
+                if (unit.SFCount >= 0)
+                {
+                    int type = game.Data.SFObj[unit.SFList[0]].Type;
+                    if (type >= 0) symbol = game.Data.SFTypeObj[type].SymbolSpriteID;
+                }
+                string icon = symbol >= 0 ? BitmapStore.MakeBigString(BitmapStore.GetFileName(symbol)).Replace('\\', '/') : "";
                 units.Add(Obj("index", i, "name", unit.Name, "regime", unit.Regime, "x", unit.X, "y", unit.Y,
-                    "is_hq", unit.IsHQ, "move_ap_spent", unit.MoveAPSpent,
+                    "sprite_path", icon, "is_hq", unit.IsHQ, "move_ap_spent", unit.MoveAPSpent,
                     "ap", game.HandyFunctionsObj.GetLowestAp(i)));
             }
             return units;

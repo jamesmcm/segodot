@@ -97,7 +97,9 @@ class WorkspaceTests(unittest.TestCase):
         png = base64.b64decode(atlas["png"])
         self.assertEqual(png[:8], b"\x89PNG\r\n\x1a\n")
         self.assertEqual(struct.unpack(">I", png[16:20])[0], 1280)
-        self.assertEqual({entry["unit"] for entry in atlas["counters"]}, {unit["index"] for unit in snapshot["units"]})
+        expected = {unit["index"] for unit in snapshot["units"]} | {contact["index"] for contact in snapshot.get("contacts", [])}
+        self.assertEqual({entry["unit"] for entry in atlas["counters"]}, expected,
+                         "Counters must cover exactly the snapshot's own units and visible contacts")
         arguments["graphics_revision"] = "old-graphics"
         with self.assertRaisesRegex(RuntimeError, "stale_context"):
             self.client.request("get_map_counters", **arguments)

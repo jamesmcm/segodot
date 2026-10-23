@@ -5,6 +5,7 @@ using System.Drawing;
 using System.Drawing.Imaging;
 using System.IO;
 using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Threading;
 using System.Windows.Forms;
@@ -153,6 +154,8 @@ namespace Segodot.Bridge
         internal static object Dispatch(GameClass game, Form1 form, Dictionary<string, object> request)
         {
             string command = (string)request["command"];
+            if (NativeUi.Enabled && (command == "get_ui_frame" || command == "get_map_tiles"))
+                throw new BridgeError("native_rendering", "Bitmap presentation is disabled. Use get_native_ui and source assets, or launch --compatibility-ui.");
             if (command == "get_ui_frame")
             {
                 if (SharedFrames.Enabled) return DescribeShared(game, form);
@@ -162,6 +165,8 @@ namespace Segodot.Bridge
                 return result;
             }
             if (command == "get_systems") return O("systems", Systems(game, form));
+            if (command == "hover_hex") return NativeHover(game, form, request);
+            if (command == "get_cinematic_frame") return CinematicFrame(game, form, request.ContainsKey("last_frame_id") ? Text(request, "last_frame_id") : "");
             if (command == "get_map_tiles") return Tiles(game, form, request);
             if (command == "get_map_counters") return Counters(game, form, request);
             if (command == "get_operation")
@@ -171,7 +176,7 @@ namespace Segodot.Bridge
                     ? O("result", result is BridgeError ? null : result, "error", result is BridgeError ? ((BridgeError)result).Message : null)
                     : O("status", "unknown");
             }
-            if (command != "ui_input" && command != "open_system" && command != "select_unit"
+            if (command != "native_action" && command != "ui_input" && command != "open_system" && command != "select_unit"
                 && command != "move_unit" && command != "load_save" && command != "resize_canvas"
                 && command != "set_audio")
                 throw new BridgeError("unknown_command", "Unsupported bridge command.");
@@ -198,7 +203,16 @@ namespace Segodot.Bridge
             object response;
             try
             {
-                if (command == "resize_canvas")
+                if (command == "native_action")
+                {
+                    if (GameAdapter.PresentationBusy(game) || form.Buisy || NativeDialogs.HasActive)
+                        throw new BridgeError("busy", "The engine is busy.");
+                    NativeUi.Apply(game, form, request);
+                    Revision++;
+                    response = O("status", "applied", "context", Context(game), "graphics_revision", GraphicsRevision,
+                        "ui", NativeUi.Get(game, form));
+                }
+                else if (command == "resize_canvas")
                 {
                     int width = I(request, "width"), height = I(request, "height");
                     if (width < 1280 || height < 768 || width > 3840 || height > 2160)
@@ -294,6 +308,71 @@ namespace Segodot.Bridge
             if (!presentationOnly) Revision++;
             Remember(operation, arguments, response);
             return response;
+        }
+
+        // The original cinematic/event/history screens contain video-style artwork that is not
+        // expressible as UI draw commands. Compose that one screen with the original renderer and
+        // return a frame image; ordinary map/UI presentation stays native.
+        private static string cinematicId = "", cinematicPng = "";
+        internal static object CinematicFrame(GameClass game, Form1 form, string lastId = "")
+        {
+            if (form == null || form.Screeny == null) throw new BridgeError("not_ready", "No screen.");
+            var screen = form.Screeny;
+            bool supported = screen is DynamicCinematicsScreenClass || screen is CinematicsScreenClass
+                || screen is HistoryScreenClass2 || screen is GameLoopScreenClass2;
+            if (!supported) throw new BridgeError("not_ready", "The current screen has no cinematic frame.");
+            bool wasEnabled = NativeUi.Enabled;
+            NativeUi.Enabled = false;
+            try
+            {
+                // Paint() returns the screen's own background bitmap; it must not be disposed.
+                var bitmap = screen.Paint();
+                if (bitmap == null || bitmap.Width < 1 || bitmap.Height < 1)
+                    throw new BridgeError("not_ready", "The cinematic screen has not painted.");
+                using (var copy = bitmap.Clone(new Rectangle(0, 0, bitmap.Width, bitmap.Height), PixelFormat.Format32bppArgb))
+                {
+                    // Hash raw pixels before PNG encoding. A static Vidcom page should not
+                    // encode, transfer, decode and upload a full frame on every poll.
+                    var bits = copy.LockBits(new Rectangle(0, 0, copy.Width, copy.Height), wasEnabled ? ImageLockMode.ReadWrite : ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
+                    string hash;
+                    try
+                    {
+                        var row = new byte[copy.Width * 4];
+                        using (var sha = SHA256.Create())
+                        {
+                            for (int y = 0; y < copy.Height; y++)
+                            {
+                                Marshal.Copy(IntPtr.Add(bits.Scan0, y * bits.Stride), row, 0, row.Length);
+                                if (wasEnabled)
+                                {
+                                    // The original screen is an opaque presentation surface.
+                                    // GDI's retained alpha otherwise accumulates on each paint,
+                                    // leaking the map through black cinematic backgrounds.
+                                    for (int x = 3; x < row.Length; x += 4) row[x] = 255;
+                                    Marshal.Copy(row, 0, IntPtr.Add(bits.Scan0, y * bits.Stride), row.Length);
+                                }
+                                sha.TransformBlock(row, 0, row.Length, row, 0);
+                            }
+                            sha.TransformFinalBlock(new byte[0], 0, 0);
+                            hash = Convert.ToBase64String(sha.Hash);
+                        }
+                    }
+                    finally { copy.UnlockBits(bits); }
+                    string id = Context(game) + ":" + screen.GetHashCode() + ":" + copy.Width + ":" + copy.Height + ":" + hash;
+                    var result = O("screen", screen.GetType().Name, "width", copy.Width, "height", copy.Height,
+                        "context", Context(game), "frame_id", id, "unchanged", id == lastId);
+                    if (id == lastId) return result;
+                    if (id != cinematicId)
+                    {
+                        using (var stream = new MemoryStream())
+                        { copy.Save(stream, ImageFormat.Png); cinematicPng = Convert.ToBase64String(stream.ToArray()); }
+                        cinematicId = id;
+                    }
+                    result["png"] = cinematicPng;
+                    return result;
+                }
+            }
+            finally { NativeUi.Enabled = wasEnabled; }
         }
 
         private static string Describe(Exception error)
@@ -531,7 +610,7 @@ namespace Segodot.Bridge
             return result;
         }
 
-        private static object AudioState(GameClass game)
+        internal static object AudioState(GameClass game)
         {
             var edit = game.EditObj;
             if (edit == null) return O("music", false, "sound", false, "volume", 0, "volume2", 0);
@@ -768,8 +847,55 @@ namespace Segodot.Bridge
             form.PaintScreeny();
         }
 
+        internal static void NativeDrag(GameClass game, Form1 form, int x, int y, int endX, int endY)
+        {
+            var input = O("kind", "drag", "x", x, "y", y, "to_x", endX, "to_y", endY, "button", 1);
+            Input(game, form, input);
+        }
+        // Map hover is presentation-only: it runs the original hover/pathfinding controller so the
+        // original movement preview is generated, but it never mutates the simulation. A negative
+        // coordinate clears the preview when the pointer leaves the map.
+        internal static object NativeHover(GameClass game, Form1 form, Dictionary<string, object> request)
+        {
+            if (!GameAdapter.Ready(game, form))
+                return O("path", new object[0], "active", false, "cost", -1);
+            int x = I(request, "x", -1), y = I(request, "y", -1);
+            if (x < 0 || y < 0)
+            {
+                game.EditObj.MouseOverX = -1;
+                game.EditObj.MouseOverY = -1;
+                game.EditObj.mouseOverActive = false;
+                game.EditObj.TempCoordList = new CoordList();
+                game.EditObj.TempMovePathList = new CoordList();
+                return NativeUi.MapPath(game);
+            }
+            var map = game.Data.MapObj[game.EditObj.MapSelected];
+            if (x > map.MapWidth || y > map.MapHeight)
+                throw new BridgeError("invalid_argument", "Hover is outside the map.");
+            NativeUi.PointerHex = new Coordinate { x = x, y = y, map = game.EditObj.MapSelected, onmap = true };
+            try { Invoke(form, "Form1_MouseMove", Mouse(form, game.ScreenWidth / 2, game.ScreenHeight / 2, MouseButtons.None, 0)); }
+            finally { NativeUi.PointerHex = null; }
+            return NativeUi.MapPath(game);
+        }
+
+        internal static void NativeSystem(GameClass game, Form1 form, string system) { OpenSystem(game, form, system); }
+        internal static void NativeKey(GameClass game, Form1 form, Dictionary<string, object> request) { Input(game, form, request); }
+        internal static void NativeHex(GameClass game, Form1 form, int x, int y, int button)
+        {
+            if (button != 1 && button != 2) throw new BridgeError("invalid_argument", "Use left or right click.");
+            NativeUi.PointerHex = new Coordinate { x = x, y = y, map = game.EditObj.MapSelected, onmap = true };
+            try
+            {
+                int px = game.ScreenWidth / 2, py = game.ScreenHeight / 2;
+                Invoke(form, "Form1_MouseMove", Mouse(form, px, py, MouseButtons.None, 0));
+                Click(form, px, py, button);
+            }
+            finally { NativeUi.PointerHex = null; }
+        }
+
         private static void ClickHex(GameClass game, Form1 form, int x, int y, int map, int button)
         {
+            if (NativeUi.Enabled) { NativeHex(game, form, x, y, button); return; }
             // Recenter through the game's own context, then derive an exact screen point using ClickMap.
             game.CornerX = Math.Max(0, x - 3); game.CornerY = Math.Max(0, y - 3);
             game.EditObj.MapSelected = map;
@@ -805,21 +931,35 @@ namespace Segodot.Bridge
             for (int i = 0; i <= game.Data.UnitCounter; i++)
             {
                 var unit = game.Data.UnitObj[i];
-                if (unit != null && unit.Regime == game.Data.Turn && unit.Map == mapIndex
-                    && unit.PreDef == -1 && unit.X >= 0 && unit.Y >= 0) units.Add(i);
+                if (unit == null || unit.Map != mapIndex || unit.PreDef != -1 || unit.X < 0 || unit.Y < 0) continue;
+                if (unit.Regime == game.Data.Turn)
+                    units.Add(i);
+                // The original renderer also supplies fog-limited '?' counters for visible,
+                // unidentified contacts. Let it apply its own recon/identification rules.
+                else if (unit.Regime >= 0 && unit.OnBoard < 0 && game.HandyFunctionsObj.CanWeSeeUnit(i, game.Data.Turn) > 0)
+                    units.Add(i);
             }
             var entries = new List<object>();
             using (var atlas = new Bitmap(80 * 16, 80 * Math.Max(1, (units.Count + 15) / 16), PixelFormat.Format32bppArgb))
             {
                 using (var graphics = Graphics.FromImage(atlas))
                 {
-                    for (int i = 0; i < units.Count; i++)
+                    // Counter composition is a one-time asset build, like the original counter
+                    // cache. Let the game's own GDI composition and cached sprite layers run so
+                    // the native tokens contain the exact silhouettes, pips and bars.
+                    bool nativeCapture = NativeUi.Enabled;
+                    NativeUi.Enabled = false;
+                    try
                     {
-                        int x = i % 16 * 80, y = i / 16 * 80;
-                        graphics.SetClip(new Rectangle(x, y, 80, 80));
-                        game.CustomBitmapObj.DrawUnitBig(units[i], false, graphics, x, y);
-                        entries.Add(O("unit", units[i], "rect", new[] { x, y, 80, 80 }));
+                        for (int i = 0; i < units.Count; i++)
+                        {
+                            int x = i % 16 * 80, y = i / 16 * 80;
+                            graphics.SetClip(new Rectangle(x, y, 80, 80));
+                            game.CustomBitmapObj.DrawUnitBig(units[i], false, graphics, x, y);
+                            entries.Add(O("unit", units[i], "rect", new[] { x, y, 80, 80 }));
+                        }
                     }
+                    finally { NativeUi.Enabled = nativeCapture; }
                 }
                 using (var stream = new MemoryStream())
                 {

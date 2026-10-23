@@ -77,6 +77,11 @@ internal static class HostShell
             string result = game.EditObj.LoadingResult.ToString();
             if (result != "PlayScreen" && result != "GameLoop")
                 throw new InvalidOperationException("Save loader returned " + result);
+            // DrawUnitSmall normally normalizes this legacy mode while the original map
+            // first paints. Native terrain skips that paint, so normalize before the UI
+            // builds counters (otherwise some model silhouettes are left blank).
+            if (NativeUi.Enabled && game.Data.RuleVar[344] == 1f && game.EditObj.HideUnit == 0)
+                game.EditObj.HideUnit = 2;
             form.Screeny?.Dispose();
             form.StoredScreeny = null;
             game.FormRef = form;
@@ -108,7 +113,7 @@ internal static class HostShell
                     if (DateTime.UtcNow > pending.Deadline) throw new BridgeError("busy", "Request expired before dispatch.");
                     string command = Convert.ToString(pending.Request["command"]);
                     if ((game.AIThreadRunning || game.se1ThreadRunning || game.delegateRunning)
-                        && command != "get_world_summary" && command != "get_ui_frame" && command != "get_dialog"
+                        && command != "get_native_ui" && command != "get_world_summary" && command != "get_ui_frame" && command != "get_dialog"
                         && command != "get_audio_events")
                         throw new BridgeError("busy", "Simulation is running.");
                     long started = Stopwatch.GetTimestamp();
@@ -123,7 +128,7 @@ internal static class HostShell
                         measured["queue_ms"] = Workspace.LastQueueMs; measured["server_ms"] = Workspace.LastDispatchMs;
                         result = measured;
                     }
-                    if (!command.StartsWith("get_")) Workspace.RevalidateFrame(game, form);
+                    if (!NativeUi.Enabled && !command.StartsWith("get_")) Workspace.RevalidateFrame(game, form);
                     pending.Result.TrySetResult(result);
                 }
                 catch (BridgeError error) { pending.Result.TrySetResult(error); }

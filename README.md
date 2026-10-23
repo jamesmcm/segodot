@@ -2,7 +2,9 @@
 
 Godot frontend for the original Shadow Empire simulation. The default backend loads the game's assembly directly under Linux Mono, without launching the original executable, Wine, a game window, or an engine X server. Godot and the Mono host remain separate processes because they use different runtimes.
 
-The main Game view retains the original screen controllers and offscreen GDI compositor for gameplay compatibility. The experimental **Native map** renders source terrain textures with a Godot GPU shader, with native terrain transitions, source terrain/road/river sheets, labels and cached original formation counters. **Battle reports** is an independent Godot window with completed battle summaries that remain available during AI computation. This is not yet a complete native screen port or verified gameplay parity. See [NON_HYBRID.md](NON_HYBRID.md) and [PROGRESS.md](PROGRESS.md).
+The default interface draws the original screen layout in Godot: resource bar, left and right sidebars, unit/order strip, dialogs, management screens and the main map. Panels keep their original coordinates, source textures, installed fonts and hit regions; the Godot map replaces the GDI map. Camera navigation, hover path previews and music playback stay in the frontend. Original controllers validate orders and run the simulation through semantic actions. Ordinary map/UI presentation uses Godot; unit counters share a cached atlas composed by the original renderer, and cinematic screens retain an explicit composed-frame fallback. `--compatibility-ui` explicitly restores the original bitmap interface.
+
+This is a substantial rendering migration, with remaining compatibility work: the assembly still allocates bitmap-backed layout objects, measures fonts with System.Drawing, and initializes its original asset caches. libgdiplus remains required. Advanced historical combat replay, every specialized widget and exact visual parity have not been fully ported. See [NON_HYBRID.md](NON_HYBRID.md) and [TO_FIX_2026-10-23.md](TO_FIX_2026-10-23.md).
 
 ## Run
 
@@ -14,7 +16,7 @@ Steam DLC detection uses a user-installed native `libsteam_api.so`, discovered f
 python tools/launch.py --save "/path/to/save.se1"
 ```
 
-Godot opens on your current desktop; the library host runs with DISPLAY and WAYLAND_DISPLAY unset. The save is copied and loaded automatically. Without `--save`, use **Preferences → SEGODOT → Load save…** or the original main menu in Godot. You do not need to interact with a separate Windows game window.
+Godot opens on your current desktop; the library host runs with DISPLAY and WAYLAND_DISPLAY unset. The save is copied and loaded automatically. Without `--save`, use the native **Load…** toolbar button or the translated main menu. You do not need to interact with a separate Windows game window.
 
 You can also start the Godot project directly:
 
@@ -37,30 +39,33 @@ python tools/launch.py --private-display --save "/path/to/save.se1"
 python tools/launch.py --private-display --runtime-dir .local/testing --port 19785 \
   --read-only --save "/path/to/save.se1"
 
-# Higher-resolution original canvas, independently of the Godot window size.
-python tools/launch.py --engine-resolution 2560x1440
+# Explicit original bitmap interface for comparison and unported workflows.
+python tools/launch.py --compatibility-ui --save "/path/to/save.se1"
 ```
 
 Defaults use `~/.steam/steam/steamapps/common/Shadow Empire` and `steamapps/compatdata/1154840`. Override with `--game-dir`, `--prefix` (compatdata containing `pfx/`), `--proton`, `--steam-dir`, or `--port`. `SHADOW_EMPIRE_DIR` also overrides the source installation. `--prepare-only` stages/builds without running apps; `--game-only` starts just the supervised engine and bridge. For a different runtime in Godot, pass `-- --connection /absolute/path/to/connection.json`.
 
 ## Controls and fidelity
 
-Use the original toolbar, sidebars, order buttons, shortcuts, left/right mouse modes, and popup choices in the main Game view. Click the canvas to focus keyboard input. Orders execute through the original game handlers, with their original validation and costs. Native map movement also invokes the original move order; it does not assign unit coordinates directly.
+The main map uses continuous Godot camera movement: **arrows** pan, **wheel or + / −** zoom, and **middle/right drag** pans. The map wraps horizontally at the world seam; terrain, transitions, picking and retained overlays use the same wrapped coordinates. A short right-click invokes the original right-click order mode. Left-click selects a hex or supplies the current order's target. Formation selection, **M** movement and **A** attack use original handlers and their validation/AP costs. The SEGODOT preferences tab has a **WASD map panning** toggle; when enabled W/A/S/D pan and Attack moves to **X**. Other original keys, modifiers, function keys and text prompts are forwarded to the original controllers.
 
-- The Godot window has no extra title/menu frame; the original game composition fills it. On ultrawide displays the original layout is reflowed to the window at native pixel size, so toolbars keep their size and the map gains the extra width. Ctrl-wheel still zooms the presented canvas; middle drag pans it.
-- **WASD pans** the original map continuously. The **mouse wheel zooms** around the cursor; **+ / -** (and the keypad equivalents) zoom around the map center. Ordinary wheel input is the original map zoom, not a frontend scaling shortcut.
-- The game's own **Preferences** screen has a **SEGODOT** tab: load save, reflow to window, full screen, native map, strategic map, minimap toggle, battle reports, music toggle, refresh, reconnect and snapshot. The same actions are also driven by the authenticated bridge, so no parallel frontend menu is required.
-- **Native map** opens continuous GPU zoom and hex inspection, using original source terrain PNGs uploaded directly to a Godot texture array. Godot handles world-space tiling, planet color effects, fog, alpha-mask terrain transitions and source sprite sheets. Camera movement reuses retained world-space draw commands and shared textures; it does not call Mono DrawHex. Formation counters are prepared by the original renderer once per requested graphics revision, then uploaded as a GPU atlas. It is a secondary experimental view; use the main view for complete original workflows.
-- **Strategic map** is a floating Godot window opened from the SEGODOT tab. Drag its title bar to move it, drag the lower-right grip to resize, wheel to zoom, and right/middle-drag to pan. Clicking a hex also centers the main game camera. Snapshot refreshes preserve its camera.
-- **Minimap** is a larger lower-right native overview over the original composition (Ctrl+M toggles it). Click its upper-right expand button for a larger view. Click or left-drag to move the main map camera. It shows known terrain, ownership colours/borders, roads, rivers, settlements, own formations, detected contacts and the current viewport, including wrapped viewport rectangles.
-- **Battle reports** opens completed, fog-filtered battle summaries with troop counts scaled as in the original history panel. An independent connection reads immutable reports during AI work. Detailed combat-round replay is still pending.
-- Music and effects are captured from the original `SoundMod` calls in the Mono host and played by Godot from the installed `shadowsound` assets. The original Sound tab controls music/effects and volumes; IrrKlang is never initialized on Linux.
-- **New Blueprint** works from the “All” filter: click it, choose a model type in the native picker, then Create. A concrete model-type filter retains the direct original creation path.
-- Original text/confirmation prompts and file pickers become native Godot dialogs. Generic modal WinForms controls also have a translation path, but not every form type has been exercised.
+- **Esc** returns to the map/cancels an order; **N** opens management and **V** opens Vidcom. The toolbar exposes loading, saving, management, stratagems, preferences, reports and ending the turn. Native buttons, lists, tables, sliders and checkboxes invoke immutable control IDs validated against the current screen.
+- **F4** opens the nation-coloured strategic map, with borders and visible city/settlement labels. Its Nations toggle switches to terrain emphasis. Drag its header or resize grip; wheel zooms and middle/right drag pans. Clicking centers the main camera. Use **S.MAP** or the floating overview’s **Filters…** button for the original Regimes, Zones and Stats controls, rendered natively with their original selection and thematic overlays.
+- **F8 / Ctrl+M** toggles the expanded native minimap. It sits left of the right-hand controls, supports click/left-drag camera navigation and includes terrain, fog, ownership, transport, settlements, formations and detected contacts. Terrain/sprites are cached into a viewport; the camera outline updates independently during navigation.
+- **Ctrl+S / Save…** opens a native file picker and invokes the original save serializer. Loading always copies the selected save before the original loader can rewrite it.
+- Management, research, leaders, blueprints, preferences and stratagem screens reuse the original window layout and painted artwork. Captionless icon buttons, lists, matrices, sliders and checkboxes remain controller-driven. Stratagem cards keep their descriptions and the target regime list selects targets through the original controller. Composed leader/unit portraits and flags are cached once and rendered by Godot. Original modal text, confirmation, choice and file prompts use Godot dialogs.
+- Map-layer controls work natively: **Hide Units**, **Hide Labels**, **Show Hex Grid**, **Show Color**/regime tinting, and the five logistics overlays all update the Godot map. Visible enemy contacts use the original recon-limited counters, including unidentified “?” contacts; ownership borders are drawn from the fog-filtered snapshot.
+- **F4** toggles the native strategic map; **Esc** closes it. **MINI** and **F8** toggle the minimap. The minimap sits above the bottom panel, not over the right-hand controls.
+- Hovering a destination during a movement/group-order shows the original pathfinding preview as arrows in Godot, with the original AP cost in the order bar.
+- **New Blueprint** works through native model-type selection and original creation logic, including the model picker when the filter is All.
+- **Battle reports** retains completed, fog-filtered battle summaries during AI computation. During cinematic, history and turn-progress screens the original composed frame is shown (Vidcom/event art, AI move playback and turn briefings), while ordinary UI stays native. Unchanged cinematic pages reuse their uploaded texture and skip repeated PNG encoding/transfer.
+- Music and effects are captured from original `SoundMod` calls and played by Godot from installed assets. Music starts when the original preference is enabled and obeys stop/toggle events across save reloads. Original sound settings and the SEGODOT preferences actions remain connected.
 
-Canvas frames travel over a two-slot shared-memory mailbox: the bridge copies the original BGRA bitmap once and the Godot client uploads it with a reusable texture. Socket frame requests carry metadata only. Pan/zoom/hover are dispatched directly to the original controllers without a frame-ticket round trip, and unit selection refreshes only the overlays instead of rebuilding the map window.
+Unit selection retains the last complete counter atlas until its replacement arrives, prunes removed/hidden formations immediately and displays the selected unit on top of its stack. All map views share counter GPU uploads.
 
-Full-canvas presentation is raster based, so enlargement cannot add missing font or sprite detail. Map atlases use the game's largest hex scale. A wheel zoom that changes level must rebuild the original map window, which costs roughly 0.2 s on the original renderer; repeated zoom requests are coalesced rather than queued. Drag gestures currently reach the original controller when released; a complete native, continuously animated renderer and exhaustive interaction parity remain future work.
+The native renderer uses source terrain textures/transitions, roads, rivers and the original composed unit counters (silhouette, pips, numbers and AP bars). It retains world-space draw commands in visible chunks; camera movement does not rebuild the world or ask the engine to paint. Original UI fonts are loaded from the installation and text runs use the width measured by the original renderer, keeping labels and tables in their intended boxes. Exact height/coast shading and every original sprite-composition rule remain visual-port work.
+
+`--compatibility-ui` keeps the former full-canvas/shared-memory interface and its original camera controls for comparison. The Proton comparison backend always selects this interface.
 
 ## Assembly host and renderer migration
 
@@ -75,13 +80,13 @@ env -u DISPLAY mono segodot-host.exe --self-test
 env -u DISPLAY mono segodot-host.exe --save /path/to/copy.se1 --hex 35,39
 ```
 
-The original GDI terrain fallback still has visible seams under Mono. The native terrain shader avoids that path. Terrain transitions, forest/mountain/field sprites, roads and rivers now use installed source sheets; original own-unit counters are cached in a GPU atlas. Exact height shading, coast treatment, every terrain overlap rule, full strategic overlays and native management screens remain incomplete. Keep the main Game view for workflows that need the original controllers. [NON_HYBRID.md](NON_HYBRID.md) records the architecture, verification and open risks.
+Native mode suppresses original screen composition, map painting, hex rasterization and Graphics drawing after asset initialization. Original paint methods that construct interactive layouts are run with raster drawing/copies suppressed; their semantic commands are presented by Godot. This removes GDI presentation from normal navigation without pretending the simulation/controller assembly has no System.Drawing dependency. The compatibility interface retains the original compositor and corrected sprite-copy routines.
 
 ## Saves and session ownership
 
 Normal startup and loading use staged game files and copied saves; Proton mode also uses a copied prefix. The original loader **rewrites saves while loading**, so both the native Load save command and intercepted Windows open-file picker copy selected `.se1` files before invoking it. Explicit saving through the game's Save control writes to the location you choose; its default is the isolated runtime's Documents directory.
 
-The authenticated bridge binds only to loopback. Runtime credentials are mode 0600; do not share `connection.json`. Orders require operation IDs and current save/round/player context; pointer actions additionally require the displayed canvas identifier. Repeated operations return cached results, and stale actions are rejected. `--read-only` disables gameplay input while retaining loading and canvas reflow.
+The authenticated bridge binds only to loopback. Runtime credentials are mode 0600; do not share `connection.json`. Orders require operation IDs and current save/round/player context; native control actions additionally require the displayed screen state identifier (compatibility pointer actions use canvas identifiers). Repeated operations return cached results, and stale actions are rejected. `--read-only` disables gameplay input while retaining loading and canvas reflow.
 
 Closing a launcher-owned Godot window or pressing Ctrl-C stops its Mono host and any owned frontend X server. Proton mode additionally stops its copied-prefix Wine server. `--current-display` borrows the existing X server and preserves it. Session metadata is in `.local/session.json`; logs are `.local/game-launch.log`, `.local/godot-live.log`, and `.local/game/segodot-bridge.log` (or their equivalents under `--runtime-dir`).
 
@@ -91,10 +96,16 @@ Closing a launcher-owned Godot window or pressing Ctrl-C stops its Mono host and
 bash tools/build_bridge.sh
 godot --headless --path segodot --editor --import --quit
 godot --headless --path segodot --script res://tests/test_frontend.gd
+godot --headless --path segodot --script res://tests/test_native_frontend.gd
 # Actual shader/pixel validation requires a rendering driver, not Godot's dummy headless renderer:
 xvfb-run -a godot --path segodot --script res://tests/test_terrain_shader.gd
+xvfb-run -a godot --path segodot --script res://tests/test_native_session.gd -- \
+  --managed-engine --connection "$PWD/.local/connection.json"
 
-# Isolated live game in a human turn:
+# Default native host; --exercise-writes requires a disposable copied save:
+python tests/test_native_live.py --connection .local/connection.json --exercise-writes -v
+
+# Original-frame suites: launch an isolated --compatibility-ui host in a human turn:
 python tests/test_bridge_live.py --connection .local/connection.json -v
 python tests/test_workspace_live.py --connection .local/connection.json -v
 # Also exercise selection, operation replay, and stale-action guards on a disposable save:

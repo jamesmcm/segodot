@@ -35,7 +35,7 @@ namespace Segodot.Bridge
 
         internal static bool IsInteractive(string command)
         {
-            return command == "ui_input" || command == "open_system" || command == "select_unit"
+            return command == "native_action" || command == "ui_input" || command == "open_system" || command == "select_unit"
                 || command == "move_unit" || command == "load_save" || command == "resize_canvas"
                 || command == "set_audio";
         }

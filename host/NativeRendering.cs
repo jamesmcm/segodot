@@ -1,0 +1,155 @@
+using System;
+using System.Drawing;
+using System.Drawing.Imaging;
+using System.Reflection;
+using HarmonyLib;
+using Segodot.Bridge;
+using WindowsApplication1;
+
+internal static class NativeRendering
+{
+    private static readonly Bitmap emptyHex = new Bitmap(128, 96);
+    internal static void Install(Harmony harmony)
+    {
+        NativeUi.IgnoreArtwork(emptyHex);
+        foreach (var method in AccessTools.GetDeclaredMethods(typeof(ImageAttributes)))
+            if (method.Name == "SetColorMatrix") harmony.Patch(method, postfix: new HarmonyMethod(typeof(NativeRendering), "ColorTransform"));
+        harmony.Patch(AccessTools.Method(typeof(CustomBitmapClass), "MakeMiniMap"),
+            prefix: new HarmonyMethod(typeof(NativeRendering), "Overview"),
+            postfix: new HarmonyMethod(typeof(NativeRendering), "OverviewDone"));
+        harmony.Patch(AccessTools.Method(typeof(BitmapStore), "LoadBitmap"), postfix: new HarmonyMethod(typeof(NativeRendering), "AssetLoaded"));
+        // AddFile/LoadBitmap build zoomed sprite variants, including late-loaded art.
+        // Suppressing their DrawImage calls poisons the cache with transparent sprites.
+        foreach (var method in AccessTools.GetDeclaredMethods(typeof(BitmapStore)))
+            if (method.Name == "AddFile" || method.Name == "LoadBitmap" || method.Name == "ReloadFile") harmony.Patch(method,
+                prefix: new HarmonyMethod(typeof(NativeRendering), "ComposePrefix"),
+                finalizer: new HarmonyMethod(typeof(NativeRendering), "ComposePostfix"));
+        harmony.Patch(AccessTools.Constructor(typeof(Bitmap), new[] { typeof(string) }), postfix: new HarmonyMethod(typeof(NativeRendering), "AssetCreated"));
+        harmony.Patch(AccessTools.Method(typeof(Graphics), "FromImage", new[] { typeof(Image) }),
+            postfix: new HarmonyMethod(typeof(NativeRendering), "GraphicsCreated"));
+        foreach (var method in AccessTools.GetDeclaredMethods(typeof(DrawMod)))
+        {
+            if (method.ReturnType == typeof(void) && method.Name.IndexOf("DrawText", StringComparison.OrdinalIgnoreCase) >= 0)
+                harmony.Patch(method, prefix: new HarmonyMethod(typeof(NativeRendering), "Text"));
+            if (method.Name.StartsWith("CopyPerLine"))
+                harmony.Patch(method, prefix: new HarmonyMethod(typeof(NativeRendering), "Copy"));
+        }
+        foreach (var type in typeof(WindowClass).Assembly.GetTypes())
+            if (typeof(WindowClass).IsAssignableFrom(type) || typeof(ScreenClass).IsAssignableFrom(type))
+                foreach (var method in AccessTools.GetDeclaredMethods(type))
+                    if (!method.IsStatic && (method.Name.Equals("DoStuff", StringComparison.OrdinalIgnoreCase) || method.Name == "DoRefresh"))
+                        harmony.Patch(method, prefix: new HarmonyMethod(typeof(NativeRendering), "Refresh"));
+        foreach (var method in typeof(Graphics).GetMethods(BindingFlags.Public | BindingFlags.Instance))
+            if (method.ReturnType == typeof(void) && method.GetMethodBody() != null
+                && (method.Name.StartsWith("Draw") || method.Name.StartsWith("Fill") || method.Name == "Clear"))
+                harmony.Patch(method, prefix: new HarmonyMethod(typeof(NativeRendering), "Draw"));
+        harmony.Patch(AccessTools.Method(typeof(MapPartClass), "ClickMap"), prefix: new HarmonyMethod(typeof(NativeRendering), "Pick"));
+        harmony.Patch(AccessTools.Method(typeof(MapPartClass), "Paint"), prefix: new HarmonyMethod(typeof(NativeRendering), "Map"));
+        harmony.Patch(AccessTools.Method(typeof(CustomBitmapClass), "DrawHex"), prefix: new HarmonyMethod(typeof(NativeRendering), "Hex"));
+        // Portraits/flags are composed from dozens of layered bitmaps with GDI. Suppressing
+        // those draws would produce a blank temporary before it can be exported. Let only the
+        // portrait composer rasterize; the ordinary UI/map Graphics calls stay suppressed.
+        foreach (var method in AccessTools.GetDeclaredMethods(typeof(CustomBitmapClass)))
+            if (method.Name == "DrawLeaderPortrait" || method.Name == "DrawLeaderPortrait_NewGfx" || method.Name == "DrawUnitBig" || method.Name == "DrawUnit" || method.Name == "DrawSFTypeGraphic"
+                || method.Name.IndexOf("DrawFlag", StringComparison.Ordinal) == 0)
+                harmony.Patch(method,
+                    prefix: new HarmonyMethod(typeof(NativeRendering), "ComposePrefix"),
+                    finalizer: new HarmonyMethod(typeof(NativeRendering), "ComposePostfix"));
+        foreach (var method in AccessTools.GetDeclaredMethods(typeof(CustomBitmapClass)))
+            if (method.Name == "DrawUnitBig" || method.Name == "DrawUnit")
+                harmony.Patch(method, postfix: new HarmonyMethod(typeof(NativeRendering), "CounterComposed"));
+        // Loading a save rebuilds bitmap caches (terrain, flags, regime counters, sprites). Those
+        // are asset construction, not screen presentation; let them compose normally.
+        foreach (var method in AccessTools.GetDeclaredMethods(typeof(DataClass)))
+            if (method.Name == "LoadGraphics")
+                harmony.Patch(method,
+                    prefix: new HarmonyMethod(typeof(NativeRendering), "ComposePrefix"),
+                    finalizer: new HarmonyMethod(typeof(NativeRendering), "ComposePostfix"));
+        foreach (var method in AccessTools.GetDeclaredMethods(typeof(RegimeClass)))
+            if (method.Name == "LoadSprites" || method.Name.StartsWith("DoTempCounter", StringComparison.Ordinal))
+                harmony.Patch(method,
+                    prefix: new HarmonyMethod(typeof(NativeRendering), "ComposePrefix"),
+                    finalizer: new HarmonyMethod(typeof(NativeRendering), "ComposePostfix"));
+        // Vidcom builds its full background/character bitmap when a page loads, before
+        // Paint is called. Those cached assets must be real pixels for the fallback.
+        foreach (var type in new[] { typeof(DynamicCinematicsScreenClass), typeof(CinematicsScreenClass) })
+            foreach (var method in AccessTools.GetDeclaredMethods(type))
+                if (method.Name == "loadPageStuff" || method.Name.StartsWith("loadSpecific", StringComparison.Ordinal))
+                    harmony.Patch(method,
+                        prefix: new HarmonyMethod(typeof(NativeRendering), "ComposePrefix"),
+                        finalizer: new HarmonyMethod(typeof(NativeRendering), "ComposePostfix"));
+    }
+    private static void ComposePrefix(ref bool __state) { __state = NativeUi.ComposeArt; NativeUi.ComposeArt = true; }
+    private static void ComposePostfix(bool __state) { NativeUi.ComposeArt = __state; }
+    private static void CounterComposed(MethodBase __originalMethod, Graphics toG, int tx, int ty)
+    {
+        if (NativeUi.Enabled && toG != null) NativeUi.ComposedRegion(toG, tx, ty, __originalMethod.Name == "DrawUnitBig" ? 80 : 40);
+    }
+    private static void Overview(Bitmap tempBmp) { NativeUi.TrackOverview(tempBmp); }
+    private static void OverviewDone(CustomBitmapClass __instance, Bitmap tempBmp, int bwidth, int bheight, bool realhex)
+    {
+        var game = NativeUi.Field(__instance, "game") as GameClass;
+        if (game != null) NativeUi.OverviewBackground(game, tempBmp, bwidth, bheight, realhex);
+    }
+    private static void ColorTransform(ImageAttributes __instance, object[] __args)
+    {
+        if (__args.Length > 0 && __args[0] is ColorMatrix) NativeUi.TrackColorTransform(__instance, (ColorMatrix)__args[0]);
+    }
+    private static void AssetLoaded(string filename, Bitmap __result) { NativeUi.TrackAsset(__result, filename); }
+    private static void AssetCreated(Bitmap __instance, string __0) { NativeUi.TrackAsset(__instance, __0); }
+    private static void GraphicsCreated(Image __0, Graphics __result) { NativeUi.TrackGraphics(__0, __result); }
+    private static bool Text(MethodBase __originalMethod, object[] __args)
+    {
+        if (NativeUi.ComposeArt) return true;
+        return NativeUi.DrawText(__originalMethod, __args);
+    }
+    [HarmonyPriority(Priority.First)]
+    private static bool Copy(object[] __args)
+    {
+        if (!NativeUi.Enabled || NativeUi.ComposeArt) return true;
+        var source = (Bitmap)__args[0]; var target = (Bitmap)__args[1];
+        if (__args.Length == 4) NativeUi.CopyText(source, target, new Rectangle(0, 0, source.Width, source.Height),
+            new Rectangle((int)__args[2], (int)__args[3], source.Width, source.Height));
+        else NativeUi.CopyText(source, target, new Rectangle((int)__args[2], (int)__args[3], (int)__args[4], (int)__args[5]),
+            new Rectangle((int)__args[6], (int)__args[7], (int)__args[4], (int)__args[5]));
+        return !NativeUi.LayoutOnly;
+    }
+    private static void Refresh(object __instance) { NativeUi.ResetText(__instance); }
+    private static bool Draw(Graphics __instance, MethodBase __originalMethod, object[] __args)
+    {
+        if (NativeUi.ComposeArt) return true;
+        if (NativeUi.CaptureAssets && (__originalMethod.Name == "DrawImage" || __originalMethod.Name == "DrawImageUnscaled")) NativeUi.DrawImage(__instance, __args);
+        if (!NativeUi.Enabled) return true;
+        NativeUi.GraphicsDrawsSkipped++;
+        if (__originalMethod.Name == "DrawString") NativeUi.DrawText(__originalMethod, __args, __instance);
+        else NativeUi.DrawPrimitive(__instance, __originalMethod.Name, __args);
+        return false;
+    }
+    private static bool Map(MapPartClass __instance, ref Bitmap __result)
+    {
+        if (!NativeUi.Enabled) return true;
+        NativeUi.MapPaintsSkipped++;
+        // Preserve the coordinate-controller geometry without rasterizing its terrain.
+        var game = (GameClass)NativeUi.Field(__instance, "game");
+        int stepX = Convert.ToInt32(NativeUi.Field(__instance, "t53")), stepY = Convert.ToInt32(NativeUi.Field(__instance, "t48"));
+        var map = game.Data.MapObj[game.EditObj.MapSelected];
+        int columns = __instance.OwnBitmap.Width / stepX, rows = __instance.OwnBitmap.Height / stepY;
+        AccessTools.Field(typeof(MapPartClass), "OffSetX").SetValue(__instance, map.MapWidth < columns - 1 ? stepX * (columns - 1 - map.MapWidth) / 2 : 0);
+        AccessTools.Field(typeof(MapPartClass), "OffSetY").SetValue(__instance, map.MapHeight < rows - 1 ? stepY * (rows - 1 - map.MapHeight) / 2 : 0);
+        __result = __instance.OwnBitmap;
+        return false;
+    }
+    private static bool Pick(ref Coordinate __result)
+    {
+        if (!NativeUi.Enabled || !NativeUi.PointerHex.HasValue) return true;
+        __result = NativeUi.PointerHex.Value;
+        return false;
+    }
+    private static bool Hex(ref Bitmap __result)
+    {
+        if (!NativeUi.Enabled) return true;
+        NativeUi.HexRastersSkipped++;
+        __result = emptyHex;
+        return false;
+    }
+}

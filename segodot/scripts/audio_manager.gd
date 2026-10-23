@@ -32,11 +32,13 @@ func configure(config: Dictionary) -> void:
 		var assets := str(config.get("asset_dir", ""))
 		if not assets.is_empty():
 			game_dir = assets.get_base_dir()
-	# Match the original game's defaults until the first frame arrives.
-	apply_state({"music": false, "sound": true, "volume": 70, "volume2": 70})
+	# The original audio settings arrive with the first UI frame.
+	music_volume = 0.7
+	effects_enabled = true
 
 func apply_state(audio: Dictionary) -> void:
 	if audio.is_empty(): return
+	var was_enabled := music_enabled
 	music_enabled = bool(audio.get("music", false))
 	effects_enabled = bool(audio.get("sound", true))
 	music_volume = clampf(float(audio.get("volume", 70)) / 100.0, 0.0, 1.0)
@@ -45,14 +47,22 @@ func apply_state(audio: Dictionary) -> void:
 		if player.playing: player.volume_db = linear_to_db(maxf(effect_volume, 0.0001))
 	if music.playing: music.volume_db = linear_to_db(maxf(music_volume, 0.0001))
 	if not music_enabled:
-		stop_music()
-	elif music_path.is_empty() and not music.playing:
-		play_music("shadowsound/inception.ogg", true)
-	music_wanted = music_enabled
+		if was_enabled or music.playing: stop_music()
+		music_wanted = false
+	elif not was_enabled:
+		# Enabling music (first frame or the Preferences toggle) starts the original theme;
+		# a later stop_music event remains respected.
+		music_wanted = true
+		if music_path.is_empty() or not music.playing:
+			play_music("shadowsound/inception.ogg", true)
 
 func accept_events(data: Dictionary) -> void:
 	var after := last_sequence
-	last_sequence = maxi(last_sequence, int(data.get("latest", 0)))
+	var latest := int(data.get("latest", 0))
+	# Loading a save resets the host's event sequence; accept the new stream rather than
+	# ignoring every event as stale.
+	if latest < after: after = 0
+	last_sequence = maxi(after, latest)
 	for event in data.get("events", []):
 		if int(event.get("sequence", 0)) <= after: continue
 		match str(event.get("kind", "")):
@@ -103,10 +113,9 @@ func stop_music() -> void:
 	music.stream = null
 
 func load_stream(path: String, music := false) -> AudioStream:
-	if path.ends_with(".ogg"):
-		return AudioStreamOggVorbis.load_from_file(path)
-	if path.ends_with(".wav"):
-		return AudioStreamWAV.load_from_file(path)
+	match path.get_extension().to_lower():
+		"ogg": return AudioStreamOggVorbis.load_from_file(path)
+		"wav": return AudioStreamWAV.load_from_file(path)
 	if failed_paths.has(path): return null
 	failed_paths[path] = true
 	push_warning("Unsupported original audio asset: " + path)

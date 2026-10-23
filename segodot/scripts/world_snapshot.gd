@@ -70,7 +70,9 @@ func load_snapshot(value: Dictionary) -> String:
 			return "Invalid map contact."
 		var coord := Vector2i(int(contact.x), int(contact.y))
 		if not next_hexes.has(coord): return "Contact coordinate is outside the map."
-		next_contacts[coord] = contact
+		# Prefer an identified contact so a known enemy renders its real counter.
+		if not next_contacts.has(coord) or (bool(contact.get("identified", false)) and not bool(next_contacts[coord].get("identified", false))):
+			next_contacts[coord] = contact
 	var next_terrains: Dictionary = {}
 	for terrain: Variant in value.terrains:
 		if not terrain is Dictionary or not _integer(terrain.get("index")) or not terrain.get("name") is String:

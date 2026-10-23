@@ -16,11 +16,13 @@ Hello returns protocol, exact game assembly version, capabilities, and actual `r
 | `get_render_manifest` | none; idle human map required | Installed source terrain/road/river paths, terrain ordering/overrides, sprite mask-to-sheet lookup, planet color rules, texture tiling and hex geometry; no Mono raster data |
 | `get_live_reports` | Optional `epoch`, `after` sequence | Immutable completed battle summaries for the human observer; available during AI work; `epoch`, `latest`, `oldest`, `retained_limit` and ordered `reports` |
 | `get_audio_events` | Optional `after` sequence | Captured original `SoundMod` calls (`effect`, `music`, `stop_music`, `stop_effect`, `stop_all`) with relative asset path and volume; served on the socket thread |
+| `get_cinematic_frame` | optional `last_frame_id` | On cinematics/history/turn screens, returns `frame_id`, dimensions, screen class and a PNG. Matching pixel content and screen/context return `unchanged: true` without PNG encoding or transfer. In native mode the fallback is an opaque composed screen with transparent native interaction regions above it; UI art/text is not drawn a second time. Ordinary map/UI presentation remains semantic. |
+| `hover_hex` | `x`, `y` | Runs the original map hover/pathfinding controller and returns its movement preview (`path`, `move_path`, `group_paths`, `active`, `order_type`, `mouse_over`, `cost`). Presentation-only; no operation ID. Negative coordinates clear the preview. |
 | `get_ui_events` | Optional `after` sequence | Actions requested by the SEGODOT tab in the original Preferences screen (`load_save`, `reflow`, `fullscreen`, `native_map`, `strategic_map`, `minimap`, `battle_reports`, `music`, `refresh`, `reconnect`, `snapshot`). Actions are consumed by the query so a restarted frontend cannot replay a toggle. |
 | `get_runtime_info` | none | Diagnostic backend, owned DLC flags, Vidcom count, fonts and terrain-cache hashes; relatively expensive, not an interactive polling command |
 | `get_ui_frame` | Optional `last_frame_id` | Frame metadata, dimensions, frame ID, context, screen, controls, systems, busy/writable flags. With `frame_path` configured, `shared: true` and no PNG; read pixels from the shared mailbox. Without it, the legacy base64 PNG is returned and omitted when the ID is unchanged. |
 | `get_map_tiles` | `context`, `map`, `hexes: [{x,y}, ...]` (1–32) | Original 128×96 hex graphics in an 8-column PNG atlas; `tiles` lists coordinates/rectangles |
-| `get_map_counters` | `context`, `graphics_revision`; idle human map | Own-unit counters prepared with original DrawUnitBig in a 16-column atlas of 80×80 cells; stale revisions are rejected. Godot reuses the atlas during camera movement. |
+| `get_map_counters` | `context`, `graphics_revision`; idle human map | Own-unit and visible-contact counters prepared with original DrawUnitBig in a 16-column atlas of 80×80 cells; stale revisions are rejected. Godot reuses the atlas during camera movement. |
 | `get_systems` | none | Controller shortcut catalogue; entries are not assertions of end-to-end test coverage |
 | `get_dialog` | none | `active: false` or a native dialog descriptor |
 | `get_operation` | `operation_id` | Retained result/error, or `status: "unknown"` |
@@ -106,10 +108,79 @@ Errors include `unauthorized`, `protocol_mismatch`, `invalid_request`, `invalid_
 - Hex visibility is `visible`, `remembered`, or `unknown`. Unknown terrain is -1; remembered terrain/owner use original last-known accessors. Only visible hexes include settlement/roads/rivers.
 - Roads/rivers contain six indices (-1 absent), ordered N, NE, SE, S, SW, NW. Original facings are 1–6; JSON arrays are 0–5.
 - Unit entries cover current-player formations on the requested map, excluding templates/off-map entries. Fields include index, name, regime, x/y, is_hq, move_ap_spent, and remaining `ap` from the original calculation. No hidden enemy units are published. The full original canvas preserves the engine's visible-enemy display.
-- Regime definitions currently cover the active player; other known owners in the secondary map use generic styling. Full-canvas graphics use the original display.
+- Regime definitions include the active player and discovered owners, with their names and colours.
 
 Compatibility is checked by exact executable SHA-256 and assembly version. An update requires inspecting and validating its hooks; changing only the version check is insufficient.
 
 Snapshots optionally include `contacts: [{x, y, regime}]` for non-owned formations passing the
 original `CanWeSeeUnit` test. Contacts intentionally omit unit identity, strength and AP. Own
 formations remain in `units`; hex terrain and sprite indices use remembered values under fog.
+
+## Native presentation (default library host)
+
+Connection settings include `native_ui: true` and an empty `frame_path`. Native mode rejects
+`get_ui_frame` and `get_map_tiles` with `native_rendering`; clients load installed source assets
+instead. `get_map_counters` is available in native mode: the original counter composition is
+rasterized once into a 16-column atlas so native tokens contain the exact silhouettes, pips and
+bars. Proton and `--compatibility-ui` explicitly set `native_ui: false`.
+
+`get_native_ui` returns `native`, `context`, `graphics_revision`, `state_id`, `screen`,
+`canvas`, `ready`, `busy`, `writable`, `order_type`, `order_target_button`, `hud`, `music`,
+`audio`, `panels` and `rendering`. `canvas` is the original logical screen size; panel and
+control rectangles use those pixels. `audio` carries the original `music`, `sound`, `volume`
+and `volume2` preferences. `hud.layers` mirrors the original map-layer switches (`units`,
+`labels`, `grid`, `regime_colors`, `logistics` mode 1–5, `logistics_range`, `hide_ap`) and
+`hud.selected_hex` is authoritative UI selection. The target button respects the original
+left/right order preference.
+
+Each panel has an original layout `position`, `size`, window `order`, `kind` (`window` or
+`screen`), retained drawing commands in `texts`, and `controls`. Drawing commands contain
+text/font metadata (including the width measured by the original renderer), simple coloured
+shapes, or a relative `image_path` and source/destination rectangles. These are semantic drawing
+instructions. Composed portraits and flags that exist only as temporary bitmaps are cached as
+PNG under `graphics/segodot-cache/` and referenced like source assets; the cache is bounded. All
+paths must be resolved beneath the configured asset directory. Commands and controls are retained
+until their descriptor changes. Paint-time controller layout is captured with raster drawing
+suppressed; the portrait composer is the only routine allowed to rasterize its own temporary.
+
+Controls have opaque `id`, `type`, `label`, `description`, `enabled`, `source` and `rect` fields.
+Types currently include button, checkbox, list, matrix, slider, content and passive hint. Lists
+include `rows`, `selected`, `art`, `item_size`, `top_item`, `header` and `visible_rows` so the
+original painted table can stay visible while native clicks map to controller rows. Matrices
+include `rows` and `columns`; sliders include `min`, `max`, `step`, `value`; checkboxes include
+`checked`. `art` carries optional source drawing commands for a control. Captionless controller
+buttons stay interactive. Passive hints must never become actionable buttons.
+
+`native_action` requires a unique `operation_id` and current `context`. Supported kinds:
+
+- `key`: Windows virtual `key`, `pressed`, optional single-character `text`.
+- `hex`: map `x`, `y`, `button` (1 left, 2 right), current `state_id`.
+- `click`: opaque control `target`, current `state_id`.
+- `select`: list `target`, zero-based `row`, current `state_id`.
+- `cell`: matrix `target`, zero-based `row`/`column`, current `state_id`.
+- `value`: slider `target`, integer `value`, current `state_id`.
+- `system`: existing system ID in `system`, current `state_id`.
+- `save`: opens the native file dialog and invokes the original serializer.
+
+Actions return `status`, `context`, `graphics_revision` and refreshed `ui`. Screen control IDs
+are valid only for the displayed state; stale controls produce `stale_ui`. Context, read-only,
+busy, operation-conflict and replay protections apply as for existing workspace actions. Keys
+are allowed across descriptor changes, but still require the current context. Original
+controllers determine order legality and costs; a native hex click scopes a coordinate override
+to that one controller call without moving the legacy camera.
+
+`rendering` counters report suppressed compositions/map paints/hex rasters/Graphics draws and
+controller layout passes. `frame_stream` is false in native mode. This does not mean the assembly
+has no System.Drawing allocations, font measurements or startup asset caches.
+
+Own units additionally include `sprite_path`, relative to installed graphics. Visible enemy
+contacts include `index`, `spotted` and `identified`; when `identified` is true they also carry
+`name`, `is_hq` and `sprite_path`, so a known enemy uses its real counter instead of `?`. Visible
+locations include `is_city`. Names/city markers and transport are restricted to currently visible
+hexes; remembered terrain/ownership remain fog-filtered. Known-owner regime definitions contain
+their names and colours. Hex entries include `logistics` when a logistics layer is active. Native
+map rendering uses these fields for units, labels, hex grid, regime tinting and logistics values.
+
+Native presentation additions (2026-10-23): snapshots include optional `camera: [corner_x, corner_y, original_zoom]` for initial view parity. Native `click` actions accept optional integer `offset_x`/`offset_y` within the displayed target rectangle; the host validates both bounds before dispatching the original pointer handler. Large strategic/target map hit regions use these offsets instead of treating every click as a centre click. Overview artwork can contain `native_map` with the original staggered square-cell `grid`, and image commands can include a 25-element GDI `color_matrix`, applied by Godot.
+
+Counter atlas membership matches exactly the snapshot’s own units and visible contacts, including unidentified contacts rendered with the original recon-limited artwork. Transported enemy units are excluded as they are from `contacts`; artwork does not add identification fields.

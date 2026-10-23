@@ -26,12 +26,12 @@ namespace Segodot.Bridge
         {
             "Load save...", "Reflow interface to window", "Toggle full screen",
             "Native map", "Strategic map", "Minimap on/off", "Battle reports",
-            "Music on/off", "Refresh state", "Reconnect", "Open snapshot..."
+            "Music on/off", "Refresh state", "Reconnect", "Open snapshot...", "WASD map panning"
         };
         private static readonly string[] Actions =
         {
             "load_save", "reflow", "fullscreen", "native_map", "strategic_map",
-            "minimap", "battle_reports", "music", "refresh", "reconnect", "snapshot"
+            "minimap", "battle_reports", "music", "refresh", "reconnect", "snapshot", "wasd_pan"
         };
         private const int ActionId = 21000;
 
@@ -86,7 +86,7 @@ namespace Segodot.Bridge
                 }
                 DrawMod.DrawTextColouredMarc(ref graphics,
                     "Native map and strategic map use installed terrain textures. The original Sound tab controls audio.",
-                    game.MarcFont4, 200, 292, Color.FromArgb(210, 210, 200, 170));
+                    game.MarcFont4, 200, 278, Color.FromArgb(210, 210, 200, 170));
             }
             finally { graphics.Dispose(); }
         }

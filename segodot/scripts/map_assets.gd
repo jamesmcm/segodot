@@ -2,6 +2,7 @@
 extends RefCounted
 ## Source sprite sheets are loaded once and shared by native/strategic maps.
 static var textures: Dictionary = {}
+static var counter_atlases: Dictionary = {}
 const TRANSITION_SHADER = preload("res://shaders/terrain_transition.gdshader")
 const Patches = preload("res://scripts/terrain_patches.gd")
 var terrains: Dictionary = {}
@@ -9,17 +10,60 @@ var transition_materials: Dictionary = {}
 var edges: Dictionary = {}
 var counters: Dictionary = {}
 var counter_revision := ""
+var unit_sprites: Dictionary = {}
+
+func retain_counters(world: RefCounted) -> void:
+	var visible: Dictionary = {}
+	for stack: Array in world.units.values():
+		for unit: Dictionary in stack: visible[int(unit.index)] = true
+	for contact: Dictionary in world.contacts.values():
+		visible[int(contact.get("index", -1))] = true
+	for unit: int in counters.keys():
+		if not visible.has(unit): counters.erase(unit)
+
+func configure_units(world: RefCounted) -> void:
+	if resolver == null or world == null: return
+	unit_sprites.clear()
+	for stack: Array in world.units.values():
+		for unit: Dictionary in stack:
+			var texture := texture_for(str(unit.get("sprite_path", "")))
+			if texture != null: unit_sprites[int(unit.index)] = texture
+
+func draw_unit(canvas: CanvasItem, unit: Dictionary, center: Vector2, world: RefCounted) -> void:
+	var rect := Rect2(center - Vector2(34, 32), Vector2(68, 64))
+	var color: Color = world.regime_color(int(unit.regime))
+	canvas.draw_rect(Rect2(rect.position + Vector2(3, 4), rect.size), Color(0, 0, 0, 0.65))
+	canvas.draw_rect(rect, color.darkened(0.3))
+	canvas.draw_rect(rect, Color("d3c6a4"), false, 1.5)
+	if unit_sprites.has(int(unit.index)):
+		var texture: Texture2D = unit_sprites[int(unit.index)]
+		canvas.draw_texture_rect(texture, Rect2(center - Vector2(24, 25), Vector2(48, 42)), false)
+	else:
+		canvas.draw_string(ThemeDB.fallback_font, center + Vector2(-15, 4), "HQ" if unit.get("is_hq", false) else "×", HORIZONTAL_ALIGNMENT_LEFT, -1, 24, Color("fff0cf"))
+	var ap: int = clampi(int(unit.get("ap", 0)), 0, 100)
+	canvas.draw_rect(Rect2(center + Vector2(-29, 21), Vector2(58, 5)), Color("101820"))
+	canvas.draw_rect(Rect2(center + Vector2(-29, 21), Vector2(58 * ap / 100.0, 5)), Color("a8c96a"))
 
 func accept_counters(data: Dictionary) -> String:
-	var image := Image.new()
-	var error := image.load_png_from_buffer(Marshalls.base64_to_raw(data.get("png", "")))
-	if error != OK: return "Cannot decode formation graphics: " + error_string(error)
-	image.generate_mipmaps()
-	var texture := ImageTexture.create_from_image(image)
-	counters.clear()
+	var png := str(data.get("png", ""))
+	if png.is_empty(): return "Cannot decode empty formation graphics."
+	# All three views share the same GPU upload. Identical counters also survive
+	# selection-only revisions without decoding/uploading the PNG again.
+	var key := png.sha256_text()
+	var texture: Texture2D = counter_atlases.get(key)
+	if texture == null:
+		var image := Image.new()
+		var error := image.load_png_from_buffer(Marshalls.base64_to_raw(png))
+		if error != OK: return "Cannot decode formation graphics: " + error_string(error)
+		image.generate_mipmaps()
+		texture = ImageTexture.create_from_image(image)
+		if counter_atlases.size() >= 2: counter_atlases.erase(counter_atlases.keys()[0])
+		counter_atlases[key] = texture
+	var next: Dictionary = {}
 	for counter: Dictionary in data.get("counters", []):
 		var rect: Array = counter.rect
-		counters[int(counter.unit)] = {"texture": texture, "rect": Rect2(rect[0], rect[1], rect[2], rect[3])}
+		next[int(counter.unit)] = {"texture": texture, "rect": Rect2(rect[0], rect[1], rect[2], rect[3])}
+	counters = next
 	counter_revision = str(data.get("graphics_revision", ""))
 	return ""
 
@@ -27,7 +71,7 @@ var sheet_cells: Array = []
 var resolver: Control
 
 func texture_for(relative: String) -> Texture2D:
-	if relative.is_empty() or relative.to_lower().ends_with("/trans.bmp"): return null
+	if resolver == null or relative.is_empty() or relative.to_lower().ends_with("/trans.bmp"): return null
 	var path: String = resolver._resolve(relative)
 	if path.is_empty(): return null
 	if not textures.has(path):
@@ -103,7 +147,7 @@ func draw_terrain(canvas: CanvasItem, hex: Dictionary, center: Vector2, shade: C
 	var texture: Texture2D = sprites[index]
 	canvas.draw_texture_rect_region(texture, Rect2(center - Vector2(64, 48), Vector2(128, 96)), Rect2(0, 0, 128, 96), shade)
 
-func build_transitions(map: Control, groups: Dictionary, parent: Node2D) -> void:
+func build_transitions(map: Control, groups: Dictionary, parent: Node2D, offsets: Array = [0.0]) -> void:
 	if not map.terrain_renderer.active or sheet_cells.size() != 64: return
 	var order: Array = transition_materials.keys()
 	order.sort_custom(func(a, b): return int(terrains[a].get("z", 0)) < int(terrains[b].get("z", 0)))
@@ -137,11 +181,15 @@ func build_transitions(map: Control, groups: Dictionary, parent: Node2D) -> void
 	for border: int in order:
 		for group: Vector2i in batches:
 			if not batches[group].has(border): continue
-			var patches := Patches.new()
-			patches.texture = terrains[border].sheet
-			patches.material = transition_materials[border]
-			patches.patches = batches[group][border]
-			parent.add_child(patches)
+			for offset: float in offsets:
+				var patches := Patches.new()
+				patches.texture = terrains[border].sheet
+				patches.material = transition_materials[border]
+				patches.patches = batches[group][border]
+				patches.position.x = offset
+				patches.set_meta("bounds", map.chunk_bounds(group))
+				patches.set_meta("offset", offset)
+				parent.add_child(patches)
 
 func draw_edges(canvas: CanvasItem, key: String, values: Array, center: Vector2, shade: Color) -> bool:
 	if values.size() != 6 or sheet_cells.size() != 64: return false

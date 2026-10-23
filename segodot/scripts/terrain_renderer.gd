@@ -130,6 +130,7 @@ func set_world(world: RefCounted, fallback: Callable) -> void:
 	shader_material.set_shader_parameter("map_cells", cells)
 	shader_material.set_shader_parameter("fallback_colors", colors)
 	shader_material.set_shader_parameter("map_size", Vector2(world.width, world.height))
+	shader_material.set_shader_parameter("wrap_period", float(world.width) * 106.0 if world.data.map.get("wrap_x", false) else 0.0)
 	visible = true
 
 func camera(pan: Vector2, zoom: float, viewport: Vector2) -> void:

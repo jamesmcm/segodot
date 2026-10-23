@@ -3,6 +3,7 @@ extends Control
 ## its header, resizable from the lower-right grip, and supports wheel zoom plus right-drag pan.
 signal closed
 signal camera_requested(coord: Vector2i)
+signal original_requested
 const HexMap = preload("res://scripts/hex_map.gd")
 const MIN_SIZE := Vector2(420, 300)
 var panel: PanelContainer
@@ -10,6 +11,9 @@ var header: Control
 var title: Label
 var close_button: Button
 var map_view: Control
+var detail: Label
+var info_panel: PanelContainer
+var selected := Vector2i(-1, -1)
 var resize_grip: ColorRect
 var dragging := false
 var resizing := false
@@ -38,6 +42,21 @@ func _ready() -> void:
 	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	title.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	header.add_child(title)
+	var original := Button.new()
+	original.text = "Filters…"
+	original.tooltip_text = "Open the original strategic map controls and thematic filters"
+	original.pressed.connect(func():
+		hide()
+		original_requested.emit())
+	header.add_child(original)
+	var mode := CheckButton.new()
+	mode.text = "Nations"
+	mode.button_pressed = true
+	mode.toggled.connect(func(value):
+		map_view.political = value
+		map_view._rebuild_overlays()
+		map_view._update_camera())
+	header.add_child(mode)
 	close_button = Button.new()
 	close_button.text = "×"
 	close_button.tooltip_text = "Close the strategic map"
@@ -47,10 +66,36 @@ func _ready() -> void:
 		closed.emit())
 	header.add_child(close_button)
 	map_view = HexMap.new()
+	map_view.political = true
+	map_view.fill_map = true
+	map_view.wrap_render = false
+	map_view.city_labels = true
 	map_view.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	map_view.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	column.add_child(map_view)
-	map_view.hex_selected.connect(func(coord): camera_requested.emit(coord))
+	map_view.hex_selected.connect(_select)
+	info_panel = PanelContainer.new()
+	info_panel.custom_minimum_size = Vector2(700, 80)
+	info_panel.clip_contents = true
+	var info_style := StyleBoxFlat.new()
+	info_style.bg_color = Color(0.02, 0.025, 0.03, 0.96)
+	info_style.border_color = Color("54492f")
+	info_style.border_width_top = 1
+	info_style.content_margin_left = 10
+	info_style.content_margin_right = 10
+	info_style.content_margin_top = 5
+	info_style.content_margin_bottom = 5
+	info_panel.add_theme_stylebox_override("panel", info_style)
+	column.add_child(info_panel)
+	detail = Label.new()
+	detail.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	detail.custom_minimum_size = Vector2(700, 56)
+	detail.max_lines_visible = 3
+	detail.clip_text = true
+	detail.add_theme_font_size_override("font_size", 14)
+	detail.add_theme_color_override("font_color", Color("e8dcc0"))
+	detail.text = "Select a hex to inspect its regime, terrain and known formations."
+	info_panel.add_child(detail)
 	resize_grip = ColorRect.new()
 	resize_grip.color = Color("6f6a5c")
 	resize_grip.mouse_filter = Control.MOUSE_FILTER_STOP
@@ -91,10 +136,36 @@ func accept_manifest(data: Dictionary, directory: String) -> String:
 	if not error.is_empty(): return error
 	return ""
 
+func _select(coord: Vector2i) -> void:
+	selected = coord
+	map_view.selected = coord
+	map_view.marker_layer.queue_redraw()
+	if world != null and world.hexes.has(coord):
+		var hex: Dictionary = world.hexes[coord]
+		var owner := int(hex.regime)
+		var owned := 0
+		var cities := 0
+		var formations := 0
+		for other: Dictionary in world.hexes.values():
+			if int(other.regime) == owner and other.visibility != "unknown":
+				owned += 1
+				if other.get("is_city", false): cities += 1
+		for stack: Array in world.units.values(): formations += stack.size()
+		var where := str(hex.get("location", ""))
+		if where.is_empty(): where = "open hex"
+		var visibility := str(hex.visibility).capitalize()
+		detail.text = "%s (%d,%d) · %s · %s\n%s · %d hexes · %d cities · %d formations · %d contacts" % [
+			where, coord.x, coord.y, world.terrain_name(hex), visibility,
+			world.regime_name(owner) if owner >= 0 else "Unclaimed", owned, cities, formations, world.contacts.size()]
+		tooltip_text = detail.text
+	camera_requested.emit(coord)
+
 func open() -> void:
 	visible = true
 	_layout()
-	if world != null: map_view.frame_map()
+	# The info strip changes the map height; frame after the container has laid out.
+	if world != null: map_view.call_deferred("frame_map")
+	if selected != Vector2i(-1, -1): _select(selected)
 
 func _layout() -> void:
 	panel.position.x = clampf(panel.position.x, 0, maxf(0, size.x - panel.size.x))

@@ -9,6 +9,11 @@ func _draw() -> void:
 	builds += 1
 	var world: RefCounted = map.world
 	if world == null: return
+	var show_grid: bool = bool(map.layers.get("grid", true))
+	var show_labels: bool = bool(map.layers.get("labels", true))
+	var show_units: bool = bool(map.layers.get("units", true))
+	var regime_colors: bool = bool(map.layers.get("regime_colors", false))
+	var logistics_mode := int(map.layers.get("logistics", 0))
 	for coord: Vector2i in coordinates:
 		var hex: Dictionary = world.hexes[coord]
 		if hex.visibility == "unknown": continue
@@ -17,8 +22,10 @@ func _draw() -> void:
 		for corner: Vector2 in map.corners: polygon.append(center + corner)
 		polygon.append(polygon[0])
 		if detail:
-			draw_polyline(polygon, Color(0.06, 0.09, 0.12, 0.35), 0.8, true)
-			if hex.has("location"):
+			if map.political: continue
+			if show_grid:
+				draw_polyline(polygon, Color(0.06, 0.09, 0.12, 0.42 if regime_colors else 0.30), 0.8, true)
+			if show_labels and hex.has("location"):
 				draw_string_outline(map.font, center + Vector2(10, -18), str(hex.location), HORIZONTAL_ALIGNMENT_LEFT, -1, 14, 4, Color("25251c"))
 				draw_string(map.font, center + Vector2(10, -18), str(hex.location), HORIZONTAL_ALIGNMENT_LEFT, -1, 14, Color("fff0cf"))
 			continue
@@ -27,13 +34,13 @@ func _draw() -> void:
 			if map.tiles.has(coord):
 				var tile: Dictionary = map.tiles[coord]
 				draw_texture_rect_region(tile.texture, Rect2(center - Vector2(64, 48), Vector2(128, 96)), tile.rect)
-				continue
-		var shade := Color.WHITE if hex.visibility == "visible" else Color(0.6, 0.6, 0.6)
-		map.assets.draw_terrain(self, hex, center, shade, map, coord)
+		else:
+			var shade := Color.WHITE if hex.visibility == "visible" else Color(0.6, 0.6, 0.6)
+			map.assets.draw_terrain(self, hex, center, shade, map, coord)
 		var owner := int(hex.get("regime", -1))
-		if map.overview and owner >= 0:
+		if (map.overview or map.political or regime_colors) and owner >= 0:
 			var tint: Color = world.regime_color(owner)
-			tint.a = 0.3
+			tint.a = 0.78 if map.political else (0.38 if map.overview else 0.30)
 			draw_colored_polygon(polygon.slice(0, 6), tint)
 		if owner >= 0:
 			for facing in range(6):
@@ -42,25 +49,50 @@ func _draw() -> void:
 				var other: Dictionary = world.hexes.get(adjacent, {})
 				if other.get("visibility", "unknown") != "unknown" and int(other.get("regime", -1)) != owner:
 					var edge := (facing + 4) % 6
-					draw_line(center + map.corners[edge], center + map.corners[(edge + 1) % 6], world.regime_color(owner).lightened(0.25), (maxf(2.4, 1.0 / map.zoom) if map.overview else 2.4), true)
+					var width := maxf(2.6, 1.1 / map.zoom) if map.overview or map.political else 2.6
+					var a: Vector2 = center + map.corners[edge]
+					var b: Vector2 = center + map.corners[(edge + 1) % 6]
+					draw_line(a, b, Color(0.03, 0.025, 0.02, 0.75), width + 1.6, true)
+					draw_line(a, b, world.regime_color(owner).lightened(0.3), width, true)
+		if logistics_mode > 0 and hex.has("logistics") and not map.overview:
+			var value := int(hex.logistics)
+			var ratio := clampf(float(value) / maxf(1.0, float(map.logistics_max)), 0.0, 1.0)
+			var heat := Color(0.18 + 0.78 * ratio, 0.62 - 0.42 * ratio, 0.16, 0.18 + 0.30 * ratio)
+			draw_colored_polygon(polygon.slice(0, 6), heat)
+			if map.zoom > 0.32:
+				draw_string_outline(map.font, center + Vector2(-12, 5), str(value), HORIZONTAL_ALIGNMENT_LEFT, -1, 13, 4, Color(0.06, 0.05, 0.02, 0.9))
+				draw_string(map.font, center + Vector2(-12, 5), str(value), HORIZONTAL_ALIGNMENT_LEFT, -1, 13, Color("fff4c8"))
 		for key: String in ["rivers", "roads"]:
 			var edges: Array = hex.get(key, [])
-			if map.assets.draw_edges(self, key, edges, center, shade): continue
+			if map.assets.draw_edges(self, key, edges, center, Color.WHITE): continue
 			for facing in range(mini(6, edges.size())):
 				if int(edges[facing]) < 0: continue
 				var end: Vector2 = (center + map.center_of(map.neighbor(coord, facing))) / 2
-				draw_line(center, end, Color("5d9eae") if key == "rivers" else Color("d6bb84"), (maxf(2.4, 1.0 / map.zoom) if map.overview else 2.4), true)
+				draw_line(center, end, Color("5d9eae") if key == "rivers" else Color("d6bb84"),
+					maxf(2.4, 1.0 / map.zoom) if map.overview or map.political else 2.4, true)
 		if hex.has("location"):
 			var radius: float = maxf(3.0, 1.4 / map.zoom) if map.overview else 3.0
 			draw_rect(Rect2(center - Vector2.ONE * radius * 1.4, Vector2.ONE * radius * 2.8), Color("25251c"))
 			draw_rect(Rect2(center - Vector2.ONE * radius, Vector2.ONE * radius * 2), Color("f0dba2"))
-		if world.contacts.has(coord):
-			var radius: float = maxf(8.0, 1.8 / map.zoom) if map.overview else 14.0
-			draw_rect(Rect2(center - Vector2.ONE * radius, Vector2.ONE * radius * 2), Color("9e4137"))
-			if not map.overview: draw_string(map.font, center + Vector2(-4, 5), "?", HORIZONTAL_ALIGNMENT_LEFT, -1, 16, Color.WHITE)
-		if world.units.has(coord):
+		if show_units and world.contacts.has(coord):
+			var contact: Dictionary = world.contacts[coord]
+			if map.assets.counters.has(int(contact.get("index", -1))):
+				var enemy_counter: Dictionary = map.assets.counters[int(contact.index)]
+				draw_texture_rect_region(enemy_counter.texture, Rect2(center - Vector2(40, 40), Vector2(80, 80)), enemy_counter.rect)
+				if not contact.get("identified", false):
+					draw_string_outline(map.font, center + Vector2(-4, 32), "?", HORIZONTAL_ALIGNMENT_LEFT, -1, 16, 3, Color.BLACK)
+					draw_string(map.font, center + Vector2(-4, 32), "?", HORIZONTAL_ALIGNMENT_LEFT, -1, 16, Color.WHITE)
+			else:
+				var radius: float = maxf(8.0, 1.8 / map.zoom) if map.overview else 14.0
+				draw_rect(Rect2(center - Vector2.ONE * radius, Vector2.ONE * radius * 2), Color("9e4137"))
+				if not map.overview: draw_string(map.font, center + Vector2(-4, 5), "?", HORIZONTAL_ALIGNMENT_LEFT, -1, 16, Color.WHITE)
+		if show_units and world.units.has(coord):
 			var stack: Array = world.units[coord]
 			var unit: Dictionary = stack[0]
+			for candidate: Dictionary in stack:
+				if int(candidate.index) == map.selected_unit:
+					unit = candidate
+					break
 			if map.overview:
 				var radius: float = 1.8 / map.zoom
 				draw_rect(Rect2(center - Vector2.ONE * radius, Vector2.ONE * radius * 2), world.regime_color(int(unit.regime)).lightened(0.5))
@@ -70,8 +102,5 @@ func _draw() -> void:
 				draw_texture_rect_region(counter.texture, Rect2(center - Vector2(40, 40), Vector2(80, 80)), counter.rect)
 				if stack.size() > 1: draw_string(map.font, center + Vector2(30, -32), str(stack.size()), HORIZONTAL_ALIGNMENT_LEFT, -1, 14, Color.WHITE)
 				continue
-			var rect := Rect2(center - Vector2(20, 13), Vector2(40, 26))
-			draw_rect(rect, world.regime_color(int(unit.regime)).darkened(0.45))
-			draw_rect(rect, Color("f1dfb3"), false, 1.2)
-			draw_string(map.font, center + Vector2(-12, 5), "HQ" if unit.get("is_hq", false) else "×", HORIZONTAL_ALIGNMENT_LEFT, -1, 16, Color("fff0cf"))
-			if stack.size() > 1: draw_string(map.font, center + Vector2(14, -10), str(stack.size()), HORIZONTAL_ALIGNMENT_LEFT, -1, 13, Color.WHITE)
+			map.assets.draw_unit(self, unit, center, world)
+			if stack.size() > 1: draw_string(map.font, center + Vector2(28, -30), str(stack.size()), HORIZONTAL_ALIGNMENT_LEFT, -1, 13, Color.WHITE)

@@ -27,6 +27,7 @@ internal static class MonoHost
         internal int Width = 1920, Height = 1080;
         internal int HexX = 35, HexY = 39;
         internal bool Serve, SelfTest;
+        internal bool Native = true;
     }
 
     private static Options options;
@@ -66,6 +67,7 @@ internal static class MonoHost
         EnsureFontAliases(baseDir);
         HostFonts.Register(baseDir);
         var harmony = new Harmony("segodot.nonhybrid.host");
+        NativeUi.CaptureAssets = options.Native && !options.SelfTest;
         HostPaths.Install(harmony);
         Patch(harmony);
         HostBitmaps.Install(harmony);
@@ -87,6 +89,10 @@ internal static class MonoHost
         game.ScreenHeight = game.RealScreenHeight = options.Height;
 
         HostSteam.Initialize(game, options.SteamApi);
+        NativeUi.Enabled = options.Native && !options.SelfTest;
+        // Layout constructors already export temporary portraits/counters. Clear old
+        // session artwork before those constructors create references to the new files.
+        if (NativeUi.Enabled) NativeUi.CleanCache();
         HostShell.Initialize(game, form);
         if (String.IsNullOrEmpty(options.Save)) form.Screeny = new FirstScreenClass2(ref game, form, true);
         else HostShell.Load(Path.GetFullPath(options.Save));
@@ -159,6 +165,7 @@ internal static class MonoHost
             harmony.Patch(cursorPosition, prefix: new HarmonyMethod(typeof(MonoHost).GetMethod("CursorPositionPrefix", BindingFlags.Static | BindingFlags.NonPublic)));
         PreferencesTab.Install(harmony);
         BlueprintUi.Install(harmony);
+        NativeRendering.Install(harmony);
         harmony.CreateClassProcessor(typeof(HistoryReportPatch)).Patch();
         harmony.CreateClassProcessor(typeof(InputBoxPatch)).Patch();
         harmony.CreateClassProcessor(typeof(FileDialogPatch)).Patch();
@@ -210,6 +217,7 @@ internal static class MonoHost
         {
             var bitmap = new System.Drawing.Bitmap(source.Width, source.Height, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
             using (var graphics = System.Drawing.Graphics.FromImage(bitmap)) graphics.DrawImageUnscaled(source, 0, 0);
+            NativeUi.TrackAsset(bitmap, path);
             return bitmap;
         }
     }
@@ -281,6 +289,7 @@ internal static class MonoHost
     private static bool PaintPrefix(Form1 __instance)
     {
         if (__instance.Screeny == null) return false;
+        if (NativeUi.Enabled) { NativeUi.SkippedCompositions++; Workspace.CanvasRevision++; return false; }
         SharedFrames.ComposedBitmap = __instance.Screeny.Paint();
         Workspace.CanvasRevision++;
         SharedFrames.Publish(__instance, true);
@@ -375,6 +384,7 @@ internal static class MonoHost
                     result.HexX = Int32.Parse(parts[0]);
                     result.HexY = Int32.Parse(parts[1]);
                     break;
+                case "--compatibility-ui": result.Native = false; break;
                 case "--self-test": result.SelfTest = true; break;
                 case "--serve": result.Serve = true; break;
                 default: throw new ArgumentException("Unknown argument: " + args[i]);

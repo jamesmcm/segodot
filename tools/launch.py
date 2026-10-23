@@ -80,7 +80,7 @@ def prepare(args):
     if args.save:
         launch_args.extend(["--save", str(args.save)])
     config = {"host": "127.0.0.1", "port": args.port, "token": secrets.token_hex(32),
-              "allow_write": not args.read_only,
+              "allow_write": not args.read_only, "native_ui": False,
               "frame_path": str(args.frame_path), "offscreen_rendering": not args.current_display,
               "virtual_pointer": not args.current_display,
               "startup_save": "savedgames/segodot-test.se1" if args.save else "",
@@ -113,6 +113,7 @@ def main():
                         help="Launch both apps on the current DISPLAY instead of starting private Xvfb")
     parser.add_argument("--private-display", action="store_true", help="Run both apps on private Xvfb (automated testing)")
     parser.add_argument("--runtime-dir", type=Path, default=LOCAL, help="Isolated runtime directory")
+    parser.add_argument("--compatibility-ui", action="store_true", help="Use the original GDI interface as an explicit compatibility view")
     parser.add_argument("--read-only", action="store_true", help="Disable gameplay/input commands")
     parser.add_argument("--engine-resolution", default="1920x1080", help="Background engine canvas, e.g. 2560x1440")
     parser.add_argument("--metrics-file", type=Path, help="Write native UI responsiveness counters once per second")

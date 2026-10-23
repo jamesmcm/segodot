@@ -64,6 +64,7 @@ def run(args):
         steam_api = args.steam_api or find_steam_api(args.steam_dir)
         launch_args = ["--engine", "library", "--game-dir", str(args.game_dir), "--steam-dir", str(args.steam_dir),
                        "--engine-resolution", args.engine_resolution]
+        if args.compatibility_ui: launch_args.append("--compatibility-ui")
         if args.read_only:
             launch_args.append("--read-only")
         if steam_api:
@@ -71,11 +72,11 @@ def run(args):
         if args.save:
             launch_args += ["--save", str(args.save)]
         config = dict(host="127.0.0.1", port=args.port, token=secrets.token_hex(32),
-                      backend="mono-library", allow_write=not args.read_only,
+                      native_ui=not args.compatibility_ui, backend="mono-library", allow_write=not args.read_only,
                       offscreen_rendering=True, virtual_pointer=False, startup_save="",
-                      frame_path=str(Path(shared) / "canvas.bgra"), runtime_dir=str(runtime),
+                      frame_path=str(Path(shared) / "canvas.bgra") if args.compatibility_ui else "", runtime_dir=str(runtime),
                       save_dir=str(args.prefix / "pfx/drive_c/users/steamuser/Documents/My Games/Shadow Empire"),
-                      asset_dir=str(args.game_dir / "graphics"), game_dir=str(args.game_dir),
+                      asset_dir=str(runtime / "game/graphics"), game_dir=str(runtime / "game"),
                       launch_args=launch_args)
         for path in (runtime / "connection.json", runtime / "game/segodot-bridge.json"):
             path.write_text(json.dumps(config) + "\n")
@@ -103,6 +104,7 @@ def run(args):
             host_env.pop("DISPLAY", None)
             host_env.pop("WAYLAND_DISPLAY", None)
             command = ["mono", str(runtime / "game/segodot-host.exe"), "--serve", "--size", args.engine_resolution]
+            if args.compatibility_ui: command.append("--compatibility-ui")
             if args.save:
                 command += ["--save", str(args.save)]
             if steam_api:
@@ -130,6 +132,7 @@ def run(args):
                     with os.fdopen(read_fd) as pipe:
                         display = ":" + pipe.readline().strip()
                 frontend_command = ["godot", "--path", str(ROOT / "segodot"), "--", "--managed-engine", "--connection", str(runtime / "connection.json")]
+                if args.compatibility_ui: frontend_command.append("--compatibility-ui")
                 if args.metrics_file:
                     frontend_command += ["--metrics-file", str(args.metrics_file.resolve())]
                 frontend = spawn(frontend_command, "godot-live.log", dict(os.environ, DISPLAY=display))
