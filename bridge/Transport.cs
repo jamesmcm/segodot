@@ -30,12 +30,14 @@ namespace Segodot.Bridge
         private static int clientCount;
         private static int queued;
         internal const int MaxRequestBytes = 65536;
+        private const int MaxClients = 12; // Frontend channels (frame/input/dialog/report/audio/UI) plus monitors.
         internal static bool Listening;
 
         internal static bool IsInteractive(string command)
         {
             return command == "ui_input" || command == "open_system" || command == "select_unit"
-                || command == "move_unit" || command == "load_save" || command == "resize_canvas";
+                || command == "move_unit" || command == "load_save" || command == "resize_canvas"
+                || command == "set_audio";
         }
 
         internal static bool IsDialog(string command)
@@ -57,7 +59,7 @@ namespace Segodot.Bridge
             if (token.Length < 32) throw new InvalidOperationException("Bridge token must have at least 32 characters.");
             int port = GameAdapter.Argument(config, "port", 19784);
             var listener = new TcpListener(IPAddress.Loopback, port);
-            listener.Start(4);
+            listener.Start(MaxClients);
             Listening = true;
             new Thread(() => Accept(listener)) { IsBackground = true, Name = "Segodot accept" }.Start();
             Log("Listening on 127.0.0.1:" + port + " (writes=" + Workspace.AllowWrite + ", protocol 1)");
@@ -70,7 +72,7 @@ namespace Segodot.Bridge
                 TcpClient client;
                 try { client = listener.AcceptTcpClient(); }
                 catch (SocketException) { return; }
-                if (Interlocked.Increment(ref clientCount) > 4)
+                if (Interlocked.Increment(ref clientCount) > MaxClients)
                 {
                     client.Close();
                     Interlocked.Decrement(ref clientCount);
@@ -144,6 +146,26 @@ namespace Segodot.Bridge
                             }
                             else
                             {
+                                if ((string)request["command"] == "get_live_reports")
+                                {
+                                    response = ReportFeed.Query(request);
+                                    writer.WriteLine(Json().Serialize(GameAdapter.Obj("id", id, "status", "ok", "data", response)));
+                                    continue;
+                                }
+                                // Audio events are already published on the UI thread; answer them
+                                // directly so interface sounds do not wait behind a long simulation tick.
+                                if ((string)request["command"] == "get_audio_events")
+                                {
+                                    response = AudioFeed.Query(request);
+                                    writer.WriteLine(Json().Serialize(GameAdapter.Obj("id", id, "status", "ok", "data", response)));
+                                    continue;
+                                }
+                                if ((string)request["command"] == "get_ui_events")
+                                {
+                                    response = UiFeed.Query(request);
+                                    writer.WriteLine(Json().Serialize(GameAdapter.Obj("id", id, "status", "ok", "data", response)));
+                                    continue;
+                                }
                                 if (Interlocked.Increment(ref queued) > 32)
                                 {
                                     Interlocked.Decrement(ref queued);
@@ -155,7 +177,7 @@ namespace Segodot.Bridge
                                 else if (IsInteractive(name)) Interactive.Enqueue(pending);
                                 else Queue.Enqueue(pending);
                                 GameLoopPatch.Wake();
-                                bool write = name == "ui_input" || name == "open_system" || name == "move_unit" || name == "select_unit";
+                                bool write = IsInteractive(name);
                                 if (!pending.Result.Task.Wait(write ? 600000 : 8500))
                                     throw new BridgeError("busy", "Game thread is busy; retry later.");
                                 response = pending.Result.Task.Result;

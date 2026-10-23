@@ -23,6 +23,7 @@ namespace Segodot.Bridge
             get
             {
                 if (active != null) return true;
+                if (LibraryRuntime.Enabled) return false;
                 foreach (Form f in Application.OpenForms)
                     if (f.Modal && f.Visible && !(f is Form1)) return true;
                 return false;
@@ -32,6 +33,7 @@ namespace Segodot.Bridge
         internal static object Query()
         {
             if (active != null) return active;
+            if (LibraryRuntime.Enabled) return GameAdapter.Obj("active", false);
             Form modal = null;
             foreach (Form f in Application.OpenForms)
                 if (f.Modal && f.Visible && !(f is Form1)) modal = f;
@@ -141,14 +143,9 @@ namespace Segodot.Bridge
 
         internal static bool ChooseFile(FileDialog dialog)
         {
-            active = GameAdapter.Obj("active", true, "dialog_id", Guid.NewGuid().ToString("N"), "kind", "file",
-                "title", dialog.Title, "directory", dialog.InitialDirectory, "filename", dialog.FileName,
-                "filter", dialog.Filter, "save", dialog is SaveFileDialog,
-                "buttons", new List<object> { GameAdapter.Obj("id", "1", "text", "Select"), GameAdapter.Obj("id", "2", "text", "Cancel") });
-            answer = null;
-            string result = Wait(true);
+            string result = ChoosePath(dialog.Title, dialog.InitialDirectory, dialog.FileName, dialog.Filter, dialog is SaveFileDialog);
             if (String.IsNullOrEmpty(result)) return false;
-            if (result.StartsWith("/")) result = "Z:" + result.Replace('/', '\\');
+            result = LibraryRuntime.NativePath(result);
             // Original loads unzip/re-zip files. File picking must never pass an original user save to that code.
             if (dialog is OpenFileDialog && result.EndsWith(".se1", StringComparison.OrdinalIgnoreCase))
             {
@@ -160,6 +157,16 @@ namespace Segodot.Bridge
             }
             dialog.FileName = result;
             return true;
+        }
+
+        internal static string ChoosePath(string title, string directory, string filename, string filter, bool save)
+        {
+            active = GameAdapter.Obj("active", true, "dialog_id", Guid.NewGuid().ToString("N"), "kind", "file",
+                "title", title, "directory", directory, "filename", filename,
+                "filter", filter, "save", save,
+                "buttons", new List<object> { GameAdapter.Obj("id", "1", "text", "Select"), GameAdapter.Obj("id", "2", "text", "Cancel") });
+            answer = null;
+            return Wait(true);
         }
 
         private static string Wait(bool input)

@@ -24,6 +24,7 @@ namespace Segodot.Bridge
 
         internal static void Wake()
         {
+            if (LibraryRuntime.Enabled) { LibraryRuntime.Wake?.Invoke(); return; }
             var form = activeForm;
             if (form == null || !form.IsHandleCreated || form.IsDisposed) return;
             try

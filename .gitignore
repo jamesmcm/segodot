@@ -2,3 +2,5 @@
 /.local/
 /bridge/bin/
 __pycache__/
+/host/bin/
+/host/*.exe

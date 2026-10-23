@@ -142,6 +142,7 @@ namespace Segodot.Bridge
                 Revision++;
             }
             lastData = game.Data;
+            ReportFeed.Observe(game);
             if (!startupAttempted && !String.IsNullOrEmpty(StartupSave) && !GameAdapter.Busy(game, form))
             {
                 startupAttempted = true;
@@ -170,7 +171,8 @@ namespace Segodot.Bridge
                     : O("status", "unknown");
             }
             if (command != "ui_input" && command != "open_system" && command != "select_unit"
-                && command != "move_unit" && command != "load_save" && command != "resize_canvas")
+                && command != "move_unit" && command != "load_save" && command != "resize_canvas"
+                && command != "set_audio")
                 throw new BridgeError("unknown_command", "Unsupported bridge command.");
             string kind = request.ContainsKey("kind") ? Convert.ToString(request["kind"]) : "";
             bool presentationOnly = command == "ui_input"
@@ -210,7 +212,7 @@ namespace Segodot.Bridge
                         game.ScreenHeight = game.RealScreenHeight = height;
                         form.doubleSize = false;
                         form.doubleModX = form.doubleModY = 1;
-                        form.ClientSize = new Size(width, height);
+                        if (!LibraryRuntime.Enabled) form.ClientSize = new Size(width, height);
                         form.Screeny = new PlayScreenClass2(ref game, form);
                         form.Screeny.FlagAllIncludingRefresh(); form.PaintScreeny();
                     }
@@ -221,6 +223,22 @@ namespace Segodot.Bridge
                 {
                     StartLoad(game, form, Text(request, "save_path"));
                     response = O("status", "loading");
+                }
+                else if (command == "set_audio")
+                {
+                    object value;
+                    bool changed = false;
+                    if (request.TryGetValue("music", out value) && value is bool)
+                    { game.EditObj.IntroSoundOn = (bool)value; changed = true; }
+                    if (request.TryGetValue("sound", out value) && value is bool)
+                    { game.EditObj.SoundOn = (bool)value; changed = true; }
+                    // Persist through the original preference writer; a failure here must not
+                    // discard the live setting.
+                    if (changed)
+                        try { game.EditObj.Save(game.AppPath + "editobj.txt"); }
+                        catch (Exception error) { Transport.Log("Audio preference save failed: " + error.Message); }
+                    response = O("status", "applied", "audio", AudioState(game),
+                        "context", Context(game), "graphics_revision", GraphicsRevision);
                 }
                 else if (command == "ui_input" || command == "open_system")
                 {
@@ -267,7 +285,7 @@ namespace Segodot.Bridge
             catch (Exception exception)
             {
                 if (!presentationOnly) Revision++; // A failed action may still change selection or open a dialog.
-                var error = exception as BridgeError ?? new BridgeError("operation_failed", "Original action failed; inspect the interface before retrying.");
+                var error = exception as BridgeError ?? new BridgeError("operation_failed", Describe(exception));
                 Remember(operation, arguments, error);
                 if (!(exception is BridgeError)) Transport.Log("Action failed: " + exception);
                 throw error;
@@ -275,6 +293,21 @@ namespace Segodot.Bridge
             if (!presentationOnly) Revision++;
             Remember(operation, arguments, response);
             return response;
+        }
+
+        private static string Describe(Exception error)
+        {
+            string where = "";
+            if (!String.IsNullOrEmpty(error.StackTrace))
+            {
+                string first = error.StackTrace.Split('\n')[0].Trim();
+                int at = first.IndexOf(" at ", StringComparison.Ordinal);
+                where = at >= 0 ? first.Substring(at + 4) : first;
+                int args = where.IndexOf('(');
+                if (args > 0) where = where.Substring(0, args);
+            }
+            return "Original action failed: " + error.GetType().Name
+                + (where.Length == 0 ? "" : " at " + where) + ": " + error.Message;
         }
 
         private static void Remember(string operation, string arguments, object result)
@@ -301,9 +334,11 @@ namespace Segodot.Bridge
         private static void StartLoad(GameClass game, Form1 form, string path)
         {
             if (Loading) throw new BridgeError("busy", "A save is already loading.");
-            if (path.StartsWith("/")) path = "Z:" + path.Replace('/', '\\');
+            if (LibraryRuntime.Enabled) { LibraryRuntime.Load(path); return; }
+            path = LibraryRuntime.NativePath(path);
             if (!path.EndsWith(".se1", StringComparison.OrdinalIgnoreCase) || !File.Exists(path))
                 throw new BridgeError("invalid_argument", "Choose an existing .se1 save.");
+            ReportFeed.Reset();
             string destination = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "savedgames", "segodot-active.se1");
             Directory.CreateDirectory(Path.GetDirectoryName(destination));
             if (Path.GetFullPath(path) != Path.GetFullPath(destination)) File.Copy(path, destination, true);
@@ -341,22 +376,24 @@ namespace Segodot.Bridge
 
         private static bool capturedBusy;
         private static long streamRevision = -1;
+        private static bool streamBusy;
         private static object streamScreen;
         private static List<object> streamControls;
         internal static Dictionary<string, object> StreamFrame(GameClass game, Form1 form, int width, int height, string id)
         {
-            bool busy = Loading || game.AIThreadRunning || game.se1ThreadRunning || game.delegateRunning || !game.Data.InTurn;
-            if (streamRevision != Revision || !ReferenceEquals(streamScreen, form.Screeny) || streamControls == null)
+            bool busy = GameAdapter.PresentationBusy(game);
+            if (streamRevision != Revision || streamBusy != busy || !ReferenceEquals(streamScreen, form.Screeny) || streamControls == null)
             {
                 streamControls = busy ? new List<object>() : Controls(form);
                 lastLayout = Transport.Json().Serialize(streamControls);
-                streamRevision = Revision; streamScreen = form.Screeny;
+                streamRevision = Revision; streamScreen = form.Screeny; streamBusy = busy;
             }
             RememberFrame(game, form, id);
             var result = O("frame_id", id, "context", Context(game), "graphics_revision", GraphicsRevision,
                 "width", width, "height", height, "screen", form.Screeny.GetType().Name,
                 "busy", busy, "writable", AllowWrite && !busy, "order_type", game.EditObj.OrderType,
                 "camera", new[] { game.CornerX, game.CornerY, game.EditObj.Zoom }, "map_rect", MapRect(form),
+                "audio", AudioState(game),
                 "pixel_format", "bgra8", "last_input_timestamp", LastInputTimestamp,
                 "queue_ms", LastQueueMs, "dispatch_ms", LastDispatchMs,
                 "zoom_move_ms", LastZoomMoveMs, "zoom_wheel_ms", LastZoomWheelMs,
@@ -381,7 +418,7 @@ namespace Segodot.Bridge
             if (SharedFrames.LastMetadata == null)
                 throw new BridgeError("not_ready", "The original interface has not been painted yet.");
             var result = new Dictionary<string, object>(SharedFrames.LastMetadata);
-            bool busy = GameAdapter.Busy(game, form) || Loading || game.AIThreadRunning || !game.Data.InTurn;
+            bool busy = GameAdapter.PresentationBusy(game);
             result["frame_id"] = SharedFrames.CurrentId;
             result["context"] = Context(game);
             result["graphics_revision"] = GraphicsRevision;
@@ -397,6 +434,7 @@ namespace Segodot.Bridge
             result["shared"] = true;
             result["controls"] = busy ? new List<object>() : Controls(form);
             result["systems"] = Systems(game, form);
+            result["audio"] = AudioState(game);
             result["last_input_timestamp"] = LastInputTimestamp;
             RememberFrame(game, form, SharedFrames.CurrentId);
             return result;
@@ -419,7 +457,7 @@ namespace Segodot.Bridge
         }
         internal static object Frame(GameClass game, Form1 form, bool completedPaint = false)
         {
-            bool busy = GameAdapter.Busy(game, form) || Loading || game.AIThreadRunning || !game.Data.InTurn;
+            bool busy = GameAdapter.PresentationBusy(game);
             if (LastFrame != null && capturedCanvas == CanvasRevision && frameContext == Context(game) && capturedBusy == busy)
             {
                 LastFrame["graphics_revision"] = GraphicsRevision;
@@ -441,6 +479,7 @@ namespace Segodot.Bridge
             LastFrame = O("png", Convert.ToBase64String(png), "width", bitmap.Width, "height", bitmap.Height,
                 "frame_id", frameId, "context", frameContext, "graphics_revision", GraphicsRevision,
                 "screen", form.Screeny.GetType().Name, "controls", controls, "systems", Systems(game, form),
+                "audio", AudioState(game),
                 "camera", new[] { game.CornerX, game.CornerY, game.EditObj.Zoom }, "map_rect", MapRect(form),
                 "writable", AllowWrite && !busy, "busy", busy, "order_type", game.EditObj.OrderType);
             RememberFrame(game, form);
@@ -478,7 +517,27 @@ namespace Segodot.Bridge
                         "x", wx[w] + rect.X, "y", wy[w] + rect.Y, "width", rect.Width, "height", rect.Height));
                 }
             }
+            var screen = form.Screeny;
+            for (int p = 0; screen.MouseRect != null && p <= screen.MouseCounter && p < screen.MouseRect.Length; p++)
+            {
+                var rect = screen.MouseRect[p];
+                string text = screen.MouseTitle != null && p < screen.MouseTitle.Length ? screen.MouseTitle[p] ?? "" : "";
+                if (String.IsNullOrWhiteSpace(text) && screen.MouseText != null && p < screen.MouseText.Length) text = screen.MouseText[p] ?? "";
+                if (String.IsNullOrWhiteSpace(text) || rect.Width <= 0 || rect.Height <= 0) continue;
+                result.Add(O("window", screen.GetType().Name, "kind", "screen_control", "label", text,
+                    "x", rect.X, "y", rect.Y, "width", rect.Width, "height", rect.Height));
+            }
             return result;
+        }
+
+        private static object AudioState(GameClass game)
+        {
+            var edit = game.EditObj;
+            if (edit == null) return O("music", false, "sound", false, "volume", 0, "volume2", 0);
+            return O("music", edit.IntroSoundOn, "sound", edit.SoundOn,
+                "volume", Math.Max(0, Math.Min(100, edit.Volume)),
+                "volume2", Math.Max(0, Math.Min(100, edit.Volume2)),
+                "alternate_music", edit.AlternateMusic);
         }
 
         private static object Systems(GameClass game, Form1 form)
@@ -656,6 +715,7 @@ namespace Segodot.Bridge
         }
         private static void Invoke(Form1 form, string method, EventArgs args)
         {
+            if (LibraryRuntime.Enabled) { LibraryRuntime.Input(form, method, args); return; }
             try { AccessTools.Method(typeof(Form1), method).Invoke(form, new object[] { form, args }); }
             catch (TargetInvocationException e) { throw e.InnerException ?? e; }
         }

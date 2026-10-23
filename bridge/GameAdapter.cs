@@ -9,9 +9,9 @@ namespace Segodot.Bridge
     {
         internal const string SupportedVersion = "1.0.9669.24910";
         internal const string SupportedHash = "50a932e6f9f097452f2cdbc6bb5d22eb03263d469daf814553800cb42e855cd7";
-        internal static readonly string[] Commands = { "get_world_summary", "get_snapshot", "get_hex_details",
+        internal static readonly string[] Commands = { "get_render_manifest", "get_live_reports", "get_audio_events", "get_ui_events", "get_runtime_info", "get_world_summary", "get_snapshot", "get_hex_details",
             "get_ui_frame", "get_map_tiles", "get_systems", "get_operation", "load_save",
-            "ui_input", "open_system", "select_unit", "move_unit", "get_dialog", "dialog_action", "resize_canvas" };
+            "ui_input", "open_system", "select_unit", "move_unit", "get_dialog", "dialog_action", "resize_canvas", "set_audio" };
         private static long sequence;
 
         internal static Dictionary<string, object> Obj(params object[] pairs)
@@ -27,6 +27,16 @@ namespace Segodot.Bridge
                 || game.EditObj.systemPopup;
         }
 
+        // Menus and the human START TURN screen accept input while Data.InTurn is false.
+        // Use simulation activity to disable the canvas; InTurn only gates semantic map orders.
+        internal static bool PresentationBusy(GameClass game)
+        {
+            int player = game.Data.Turn;
+            return Workspace.Loading || game.AIThreadRunning || game.se1ThreadRunning || game.delegateRunning
+                || game.EditObj.systemPopup || (player >= 0 && player <= game.Data.RegimeCounter
+                    && game.Data.RegimeObj[player] != null && game.Data.RegimeObj[player].AI);
+        }
+
         internal static bool Ready(GameClass game, Form1 form)
         {
             string screen = form.Screeny == null ? "" : form.Screeny.GetType().Name;
@@ -39,6 +49,33 @@ namespace Segodot.Bridge
         internal static object Execute(GameClass game, Form1 form, Dictionary<string, object> request)
         {
             string command = Convert.ToString(request["command"]);
+            if (command == "get_render_manifest") return RenderManifest.Get(game, form);
+            if (command == "get_live_reports") return ReportFeed.Query(request);
+            if (command == "get_runtime_info")
+            {
+                var fonts = new List<object>();
+                foreach (var field in typeof(GameClass).GetFields())
+                    if (field.FieldType == typeof(System.Drawing.Font))
+                    {
+                        var font = field.GetValue(game) as System.Drawing.Font;
+                        if (font != null) fonts.Add(Obj("field", field.Name, "family", font.Name, "size", font.Size));
+                    }
+                var graphics = new List<object>();
+                for (int i = 0; i <= game.Data.LandscapeTypeCounter; i++)
+                {
+                    var terrain = game.Data.LandscapeTypeObj[i];
+                    graphics.Add(Obj("index", i, "texture", terrain.UsePreHexTexture, "texture_file", terrain.PreHexTextureFileName,
+                        "texture_id", terrain.PreHexTextureID,
+                        "loaded_texture", terrain.PreHexTextureID >= 0 ? BitmapStore.GetFileName(terrain.PreHexTextureID) : "",
+                        "cache_hash", terrain.PreHexTextureID >= 0 && BitmapStore.simpleByteCacheObj[terrain.PreHexTextureID] != null
+                            ? HashArray(BitmapStore.simpleByteCacheObj[terrain.PreHexTextureID].cacheBig) : ""));
+                }
+                return Obj("backend", LibraryRuntime.Enabled ? "mono-library" : "proton",
+                    "dlc_oceans", game.CheckDLCpresent(2), "dlc_republica", game.CheckDLCpresent(3),
+                    "vidcom_groups", game.CustomBitmapObj.seNewGfxVidcomCounter + 1,
+                    "fonts", fonts, "font_families", Array.ConvertAll(game.FontCol.Families, f => f.Name),
+                    "whitehex_hash", HashArray(BitmapStore.simpleByteCacheObj[game.WHITEHEX]?.singleCacheBig), "texture_rule", game.Data.RuleVar[998], "terrain_graphics", graphics, "skip_detail", game.EditObj.skipGfxDetail, "empire_style", game.EmpireStyle, "dpi", new[] { DrawMod.DPIx, DrawMod.DPIy });
+            }
             if (command == "get_dialog") return NativeDialogs.Query();
             if (command == "dialog_action")
             {
@@ -63,6 +100,13 @@ namespace Segodot.Bridge
                     "hex", Hex(game, map.HexObj[x, y], x, y), "units", Units(game, mapIndex, x, y));
             }
             return Snapshot(game, form, mapIndex);
+        }
+
+        private static string HashArray(Array array)
+        {
+            if (array == null) return "";
+            byte[] bytes = new byte[Buffer.ByteLength(array)]; Buffer.BlockCopy(array, 0, bytes, 0, bytes.Length);
+            using (var sha = System.Security.Cryptography.SHA256.Create()) return Convert.ToBase64String(sha.ComputeHash(bytes));
         }
 
         internal static int Argument(Dictionary<string, object> request, string key, int fallback)

@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+# Build the experimental Mono library host. Proprietary game assemblies are referenced from the
+# user's installation and are never copied into source control.
+set -euo pipefail
+repo_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
+# Operate only on a staged/copied game directory; never write into the Steam installation.
+game_dir="${SHADOW_EMPIRE_DIR:-$repo_dir/.local/development/game}"
+[ -f "$game_dir/ShadowEmpire.exe" ] || {
+    echo "No staged game copy at $game_dir." >&2
+    echo "Run 'python tools/launch.py --prepare-only' first, or set SHADOW_EMPIRE_DIR to a copy." >&2
+    exit 1
+}
+# Refuse the actual installation even if the caller supplied it through an environment override.
+for installed in "$HOME/.steam/steam/steamapps/common/Shadow Empire" "$HOME/.local/share/Steam/steamapps/common/Shadow Empire"; do
+    if [ -d "$installed" ] && [ "$(realpath "$game_dir")" = "$(realpath "$installed")" ]; then
+        echo "Refusing to build into the installed game; set SHADOW_EMPIRE_DIR to a staged copy." >&2
+        exit 1
+    fi
+done
+harmony="$repo_dir/seharmony/0Harmony.dll"
+[ -f "$game_dir/0Harmony.dll" ] && harmony="$game_dir/0Harmony.dll"
+[ -f "$game_dir/ShadowEmpire.exe" ] || { echo "Missing $game_dir/ShadowEmpire.exe" >&2; exit 1; }
+[ -f "$harmony" ] || { echo "Missing Harmony (seharmony/0Harmony.dll or game dir)" >&2; exit 1; }
+mkdir -p "$repo_dir/host/bin"
+mcs -sdk:4.8 -target:exe -optimize+ -out:"$repo_dir/host/bin/Segodot.Host.exe" \
+    -r:"$game_dir/ShadowEmpire.exe" -r:"$harmony" \
+    -r:System.Windows.Forms -r:System.Drawing -r:System.Core -r:System.Web.Extensions \
+    -r:/usr/lib/mono/4.8-api/Microsoft.VisualBasic.dll \
+    "$repo_dir"/host/*.cs "$repo_dir"/bridge/*.cs
+# The game resolves assets through AppDomain.CurrentDomain.BaseDirectory, so the host executable
+# must run from the game directory. This copy is local-only.
+# Replace the inode atomically: an existing host may still have its assembly memory-mapped.
+staged_host="$game_dir/.segodot-host.$$"
+trap 'rm -f -- "$staged_host"' EXIT
+cp "$repo_dir/host/bin/Segodot.Host.exe" "$staged_host"
+mv -f -- "$staged_host" "$game_dir/segodot-host.exe"
+[ -f "$game_dir/0Harmony.dll" ] || cp "$harmony" "$game_dir/0Harmony.dll"
+echo "Built host/bin/Segodot.Host.exe and staged $game_dir/segodot-host.exe"

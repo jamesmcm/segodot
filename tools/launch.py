@@ -72,7 +72,7 @@ def prepare(args):
         (LOCAL / "game/savedgames").mkdir(exist_ok=True)
         subprocess.run(["cp", str(args.save), str(LOCAL / "game/savedgames/segodot-test.se1")], check=True)
         print("Test save copied as segodot-test.se1 in the isolated Windows Documents folder.", flush=True)
-    launch_args = ["--game-dir", str(args.game_dir), "--prefix", str(args.prefix),
+    launch_args = ["--engine", "proton", "--game-dir", str(args.game_dir), "--prefix", str(args.prefix),
                    "--steam-dir", str(args.steam_dir), "--proton", str(args.proton),
                    "--engine-resolution", args.engine_resolution]
     if args.read_only:
@@ -85,7 +85,8 @@ def prepare(args):
               "virtual_pointer": not args.current_display,
               "startup_save": "savedgames/segodot-test.se1" if args.save else "",
               "save_dir": str(args.prefix / "pfx/drive_c/users/steamuser/Documents/My Games/Shadow Empire"),
-              "asset_dir": str(args.game_dir / "graphics"), "runtime_dir": str(LOCAL), "launch_args": launch_args}
+              "asset_dir": str(args.game_dir / "graphics"), "game_dir": str(args.game_dir),
+              "runtime_dir": str(LOCAL), "launch_args": launch_args}
     for path in (LOCAL / "connection.json", LOCAL / "game/segodot-bridge.json"):
         path.write_text(json.dumps(config) + "\n")
         path.chmod(0o600)
@@ -98,6 +99,8 @@ def prepare(args):
 def main():
     global LOCAL
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--engine", choices=("library", "proton"), default="library", help="Native assembly host (default) or original Proton oracle")
+    parser.add_argument("--steam-api", type=Path, help="Installed native 64-bit libsteam_api.so for Steam entitlement queries")
     parser.add_argument("--game-dir", type=Path, default=Path(os.environ.get("SHADOW_EMPIRE_DIR", DEFAULT_STEAM / "steamapps/common/Shadow Empire")))
     parser.add_argument("--prefix", type=Path, default=DEFAULT_STEAM / "steamapps/compatdata/1154840")
     parser.add_argument("--steam-dir", type=Path, default=DEFAULT_STEAM)
@@ -127,10 +130,14 @@ def main():
     current_display = os.environ.get("DISPLAY", "").strip()
     if args.current_display and not args.prepare_only and not current_display:
         parser.error("--current-display requires DISPLAY to be set to your X session")
-    for name in ("game_dir", "prefix", "steam_dir", "proton", "save"):
+    for name in ("game_dir", "prefix", "steam_dir", "proton", "save", "steam_api"):
         value = getattr(args, name)
         if value is not None:
             setattr(args, name, value.expanduser().resolve())
+    if args.engine == "library":
+        from library_session import run
+        run(args)
+        return
     os.umask(0o077)
     LOCAL.mkdir(parents=True, exist_ok=True)
     with (LOCAL / "session.lock").open("w") as lock, tempfile.TemporaryDirectory(prefix="segodot-", dir="/dev/shm" if Path("/dev/shm").is_dir() else None) as frame_directory:

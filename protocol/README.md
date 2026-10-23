@@ -13,6 +13,11 @@ Hello returns protocol, exact game assembly version, capabilities, and actual `r
 | `get_world_summary` | none | Readiness, round, active regime, screen, map metadata; during loading, loading status |
 | `get_snapshot` | Optional `map` | Filtered map and current player's formations, context and graphics revision |
 | `get_hex_details` | `x`, `y`, optional `map` | One filtered hex and own formations |
+| `get_render_manifest` | none; idle human map required | Installed source terrain paths, planet color rules, texture tiling and hex geometry for Godot rendering; no Mono raster data |
+| `get_live_reports` | Optional `epoch`, `after` sequence | Immutable completed battle summaries for the human observer; available during AI work; `epoch`, `latest`, `oldest`, `retained_limit` and ordered `reports` |
+| `get_audio_events` | Optional `after` sequence | Captured original `SoundMod` calls (`effect`, `music`, `stop_music`, `stop_effect`, `stop_all`) with relative asset path and volume; served on the socket thread |
+| `get_ui_events` | Optional `after` sequence | Actions requested by the SEGODOT tab in the original Preferences screen (`load_save`, `reflow`, `fullscreen`, `native_map`, `strategic_map`, `minimap`, `battle_reports`, `music`, `refresh`, `reconnect`, `snapshot`). Actions are consumed by the query so a restarted frontend cannot replay a toggle. |
+| `get_runtime_info` | none | Diagnostic backend, owned DLC flags, Vidcom count, fonts and terrain-cache hashes; relatively expensive, not an interactive polling command |
 | `get_ui_frame` | Optional `last_frame_id` | Frame metadata, dimensions, frame ID, context, screen, controls, systems, busy/writable flags. With `frame_path` configured, `shared: true` and no PNG; read pixels from the shared mailbox. Without it, the legacy base64 PNG is returned and omitted when the ID is unchanged. |
 | `get_map_tiles` | `context`, `map`, `hexes: [{x,y}, ...]` (1–32) | Original 128×96 hex graphics in an 8-column PNG atlas; `tiles` lists coordinates/rectangles |
 | `get_systems` | none | Controller shortcut catalogue; entries are not assertions of end-to-end test coverage |
@@ -20,6 +25,21 @@ Hello returns protocol, exact game assembly version, capabilities, and actual `r
 | `get_operation` | `operation_id` | Retained result/error, or `status: "unknown"` |
 
 ## Shared frame mailbox
+
+`get_live_reports` uses an independent authenticated connection and bypasses the simulation
+dispatcher. Only the completed-report queue is read on the socket thread. An epoch mismatch returns
+the retained feed; an unchanged epoch returns sequences greater than `after`. The server retains
+256 summaries. Compare `oldest` with the previous sequence to detect missed entries. Loading or
+changing the human observer resets the epoch. Seeded saved-history records have `historical: true`;
+their `round` is the loaded round rather than a reconstructed historical date. Reports include
+attacker/defender/winner names and loss rows (`known`, `start`, `dead`, `surviving`), scaled like the
+original history panel. Unknown counts are -1. Raw combat steps are not exposed until their
+additional individual-visibility filters are ported; `detail_available` is false.
+
+The frontend uses six channels (queries, input, dialogs, reports, audio events, UI events). The
+server accepts up to 12 authenticated clients for frontend plus local monitoring/tests, and bounds
+normal queued requests. Audio and UI event feeds are answered on the socket thread, so they keep
+flowing while the simulation or a modal prompt occupies the game thread.
 
 When `connection.json` contains `frame_path`, the engine writes the original canvas there and `get_ui_frame` returns metadata only. The file is a two-slot latest-frame mailbox; no PNG, base64, or socket transfer is involved.
 
@@ -40,6 +60,7 @@ All commands below except `dialog_action` require a unique string `operation_id`
 | `move_unit` | Same as selection plus destination `x`, `y` | Original move key/order and map-controller targeting |
 | `load_save` | `save_path` | Copy selected `.se1`, then original menu/load-worker transition |
 | `resize_canvas` | `width`, `height` | Rebuild idle original play layout; 1280×768–3840×2160 |
+| `set_audio` | Optional `music`, `sound` booleans | Update `EditObj.IntroSoundOn`/`SoundOn`, persist through the original preference writer, and return the current audio state |
 | `dialog_action` | `dialog_id`, `button`, optional `text` / `values` | Answer exactly the active native dialog |
 
 `ui_input` uses original canvas pixel coordinates:

@@ -17,8 +17,13 @@ var tiles: Dictionary = {}
 var graphics_revision := ""
 var move_mode := false
 var navigation_keys: Dictionary = {}
+var frame_when_visible := false
+var terrain_renderer: ColorRect
+const TerrainRenderer = preload("res://scripts/terrain_renderer.gd")
 
 func _ready() -> void:
+	terrain_renderer = TerrainRenderer.new()
+	add_child(terrain_renderer)
 	clip_contents = true
 	mouse_filter = Control.MOUSE_FILTER_STOP
 	focus_mode = Control.FOCUS_ALL
@@ -26,7 +31,9 @@ func _ready() -> void:
 	font = ThemeDB.fallback_font
 	corners = PackedVector2Array([Vector2(64, 0), Vector2(42, 48), Vector2(-42, 48), Vector2(-64, 0), Vector2(-42, -48), Vector2(42, -48)])
 	texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
-	resized.connect(queue_redraw)
+	resized.connect(_frame_if_possible)
+	visibility_changed.connect(func():
+		if is_visible_in_tree(): call_deferred("_frame_if_possible"))
 
 func set_world(value: RefCounted) -> void:
 	var first: bool = world == null or world.data.map != value.data.map
@@ -36,9 +43,19 @@ func set_world(value: RefCounted) -> void:
 		tiles.clear()
 		graphics_revision = revision
 	selected = INVALID
+	if terrain_renderer.active: terrain_renderer.set_world(world, _terrain_color)
 	if first:
-		frame_map()
+		frame_when_visible = true
+		_frame_if_possible()
 	queue_redraw()
+
+func accept_manifest(data: Dictionary, directory: String) -> String:
+	if world == null or data.get("context", "") != world.data.get("context", ""):
+		return ""
+	var error: String = terrain_renderer.configure(data, directory)
+	if error.is_empty(): terrain_renderer.set_world(world, _terrain_color)
+	queue_redraw()
+	return error
 
 func center_of(coord: Vector2i) -> Vector2:
 	return Vector2(coord.x * COLUMN_STEP, (coord.y + 0.5 * (coord.x & 1)) * HEX_HEIGHT)
@@ -61,12 +78,19 @@ func coordinate_at(point: Vector2) -> Vector2i:
 	return best
 
 func frame_map() -> void:
-	if world == null or size.x <= 0 or size.y <= 0:
+	if world == null: return
+	if not is_visible_in_tree() or size.x <= 0 or size.y <= 0:
+		frame_when_visible = true
 		return
+	frame_when_visible = false
 	var extent := Vector2((world.width - 1) * COLUMN_STEP + 2 * RADIUS, (world.height + 0.5) * HEX_HEIGHT)
 	zoom = clampf(minf((size.x - 70) / extent.x, (size.y - 70) / extent.y), 0.025, 2.5)
 	pan = (size - extent * zoom) / 2 + Vector2(RADIUS, HEX_HEIGHT / 2) * zoom
 	queue_redraw()
+
+func _frame_if_possible() -> void:
+	if frame_when_visible and is_visible_in_tree() and size.x > 0 and size.y > 0: frame_map()
+	else: queue_redraw()
 
 func zoom_at(point: Vector2, factor: float) -> void:
 	var previous := zoom
@@ -134,7 +158,7 @@ func _terrain_color(hex: Dictionary) -> Color:
 
 func needed_tiles(limit: int = 32) -> Array:
 	var result: Array = []
-	if world == null:
+	if world == null or terrain_renderer.active:
 		return result
 	var viewport := Rect2(-pan / zoom, size / zoom).grow(RADIUS * 2)
 	# Start near the center so the area under the cursor fills first.
@@ -175,7 +199,8 @@ func neighbor(coord: Vector2i, facing: int) -> Vector2i:
 	return coord + offset
 
 func _draw() -> void:
-	draw_rect(Rect2(Vector2.ZERO, size), Color("0c131c"))
+	if not terrain_renderer.active: draw_rect(Rect2(Vector2.ZERO, size), Color("0c131c"))
+	else: terrain_renderer.camera(pan, zoom, size)
 	if world == null:
 		draw_string(font, Vector2(42, 65), "Connect to Shadow Empire or open a recorded snapshot.", HORIZONTAL_ALIGNMENT_LEFT, -1, 20, Color("9caebe"))
 		return
@@ -189,9 +214,9 @@ func _draw() -> void:
 		var polygon := PackedVector2Array()
 		for corner: Vector2 in corners:
 			polygon.append(center + corner)
-		draw_colored_polygon(polygon, _terrain_color(hex))
+		if not terrain_renderer.active: draw_colored_polygon(polygon, _terrain_color(hex))
 		polygon.append(polygon[0])
-		if tiles.has(coord):
+		if not terrain_renderer.active and tiles.has(coord):
 			var tile: Dictionary = tiles[coord]
 			draw_texture_rect_region(tile.texture, Rect2(center - Vector2(64, 48), Vector2(128, 96)), tile.rect)
 			if coord == selected:

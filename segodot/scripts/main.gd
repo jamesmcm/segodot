@@ -6,8 +6,10 @@ const HexMap = preload("res://scripts/hex_map.gd")
 const GameWorkspace = preload("res://scripts/game_workspace.gd")
 const NativeDialog = preload("res://scripts/native_dialog.gd")
 const EngineHost = preload("res://scripts/engine_host.gd")
+const BattleReports = preload("res://scripts/battle_reports.gd")
 const SharedFrames = preload("res://scripts/shared_frames.gd")
-const SYSTEMS := ["movement", "battles", "recruitment", "construction", "research", "councils", "decisions", "leaders", "diplomacy", "espionage"]
+const AudioManager = preload("res://scripts/audio_manager.gd")
+const StrategicMap = preload("res://scripts/strategic_map.gd")
 var bridge: Node
 var map_view: Control
 var world: RefCounted
@@ -24,7 +26,6 @@ var workspace: Control
 var frame: Dictionary = {}
 var writable := false
 var queued_actions: Array = []
-var deferred_system := ""
 var next_frame := 0
 var want_frame := false
 var want_world := false
@@ -43,6 +44,22 @@ var metrics_path := ""
 var next_metrics := 0
 var input_latencies: Array = []
 var last_input_timestamp := 0
+var report_panel: Window
+var report_bridge: Node
+var next_reports := 0
+var audio_manager: Node
+var audio_bridge: Node
+var next_audio := 0
+var ui_bridge: Node
+var next_ui := 0
+var ui_cursor := 0
+var strategic_map: Control
+var auto_scaling := true
+var reflow_pending := false
+var next_reflow_check := 0
+var runtime_capabilities: Array = []
+var render_manifest_context := ""
+var want_manifest := false
 var sent_total := 0
 var sent_pan := 0
 var sent_move := 0
@@ -50,6 +67,10 @@ var command_errors := 0
 
 func _ready() -> void:
 	DisplayServer.window_set_title("Shadow Empire : Planetary Conquest")
+	# Present the original composition at native pixels. The project's 1440x900 canvas scaling
+	# would otherwise enlarge every control on a 3440x1440 desktop.
+	get_viewport().content_scale_mode = Window.CONTENT_SCALE_MODE_DISABLED
+	get_viewport().content_scale_size = Vector2i.ZERO
 	Engine.max_fps = 60 # Xvfb may not support VSync; avoid an uncapped software render loop.
 	connection_path = ProjectSettings.globalize_path("res://../.local/connection.json")
 	var args := OS.get_cmdline_user_args()
@@ -79,6 +100,28 @@ func _ready() -> void:
 	dialog_bridge.response.connect(func(command, data):
 		if command == "get_dialog": native_dialog.present(data)
 		elif command == "dialog_action": next_dialog = 0; want_frame = true; want_world = true)
+	report_bridge = Bridge.new()
+	add_child(report_bridge)
+	report_bridge.failed.connect(func(message): report_panel.status.text = message)
+	report_bridge.response.connect(func(command, data):
+		if command == "get_live_reports": report_panel.accept_feed(data))
+	report_panel = BattleReports.new()
+	add_child(report_panel)
+	audio_manager = AudioManager.new()
+	add_child(audio_manager)
+	audio_bridge = Bridge.new()
+	add_child(audio_bridge)
+	audio_bridge.failed.connect(func(message): status_label.text = message)
+	audio_bridge.response.connect(func(command, data):
+		if command == "get_audio_events": audio_manager.accept_events(data))
+	ui_bridge = Bridge.new()
+	add_child(ui_bridge)
+	ui_bridge.failed.connect(func(message): status_label.text = message)
+	ui_bridge.response.connect(func(command, data):
+		if command != "get_ui_events": return
+		ui_cursor = maxi(ui_cursor, int(data.get("latest", 0)))
+		for event in data.get("events", []):
+			_apply_ui_event(str(event.get("kind", ""))))
 	native_dialog = NativeDialog.new()
 	add_child(native_dialog)
 	native_dialog.action.connect(func(arguments): queued_dialog_action = arguments)
@@ -100,59 +143,24 @@ func _build_ui() -> void:
 	var theme := Theme.new()
 	theme.default_font_size = 15
 	self.theme = theme
-	var margin := MarginContainer.new()
-	margin.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	for side: String in ["left", "right", "top", "bottom"]:
-		margin.add_theme_constant_override("margin_" + side, 4)
-	add_child(margin)
-	var column := VBoxContainer.new()
-	column.add_theme_constant_override("separation", 4)
-	margin.add_child(column)
-	var header := HBoxContainer.new()
-	header.add_theme_constant_override("separation", 14)
-	column.add_child(header)
-	var menu := MenuButton.new()
-	menu.text = "Game"
-	header.add_child(menu)
-	var popup := menu.get_popup()
-	for label: String in ["Load save…", "Reflow interface to window", "Full screen", "Native map", "Reconnect", "Refresh state", "Open snapshot…"]:
-		popup.add_item(label)
-	popup.id_pressed.connect(_game_menu)
-	var spacer := Control.new()
-	spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	header.add_child(spacer)
-	var scaling := OptionButton.new()
-	for label: String in ["Fit window", "100%", "125%", "150%", "200%"]: scaling.add_item(label)
-	scaling.item_selected.connect(func(index):
-		workspace.display_scale = [0.0, 1.0, 1.25, 1.5, 2.0][index]
-		workspace.view_offset = Vector2.ZERO
-		workspace.queue_redraw())
-	header.add_child(scaling)
+	# The original game composition owns the window. SEGODOT options live in the game's own
+	# Preferences screen; no extra Godot title/menu frame is drawn around the map.
 	status_label = Label.new()
 	status_label.text = "Starting…"
 	status_label.add_theme_font_size_override("font_size", 13)
-	status_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	column.add_child(status_label)
+	status_label.visible = false
 	summary_label = Label.new()
-	summary_label.text = "Load a save in the original game and enter a human player's turn."
-	summary_label.add_theme_color_override("font_color", Color("adbdcb"))
 	summary_label.visible = false
-	column.add_child(summary_label)
+	source_label = Label.new()
+	source_label.visible = false
 	tabs = TabContainer.new()
 	tabs.tabs_visible = false
-	tabs.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	column.add_child(tabs)
+	tabs.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	add_child(tabs)
 	workspace = GameWorkspace.new()
 	workspace.name = "Game"
 	workspace.input_requested.connect(_ui_input)
 	tabs.add_child(workspace)
-	var systems := PopupMenu.new()
-	popup.add_child(systems)
-	for id in range(SYSTEMS.size()):
-		systems.add_item(SYSTEMS[id].capitalize(), id)
-	systems.id_pressed.connect(_open_system)
-	# Optional shortcuts remain in the Game menu; the original toolbar is the main interface.
-	popup.add_submenu_node_item("System shortcuts", systems)
 	var body := HSplitContainer.new()
 	body.name = "Native map"
 	body.size_flags_vertical = Control.SIZE_EXPAND_FILL
@@ -194,16 +202,34 @@ func _build_ui() -> void:
 	move_button = _button(side, "Move selected formation…", _begin_move)
 	move_button.disabled = true
 	var limitations := Label.new()
-	limitations.text = "Game: original layout, icons and orders.\nNative map: original hex graphics with continuous zoom.\nChanges apply to the loaded copy."
+	limitations.text = "Game: original layout, icons and orders.\nNative map: GPU terrain, fog and overlays.
+Border sheets and original counters are still being ported.\nChanges apply to the loaded copy."
 	limitations.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	limitations.add_theme_color_override("font_color", Color("ccb98a"))
 	side.add_child(limitations)
-	source_label = Label.new()
-	source_label.text = "No state loaded"
-	source_label.add_theme_font_size_override("font_size", 13)
-	column.add_child(source_label)
-	source_label.visible = false
 	tabs.tab_changed.connect(_tab_changed)
+	# Transient messages only; the game composition remains the visible frame.
+	status_label.anchor_left = 0.5
+	status_label.anchor_right = 0.5
+	status_label.offset_left = -460
+	status_label.offset_right = 460
+	status_label.offset_top = 8
+	status_label.offset_bottom = 44
+	status_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	status_label.add_theme_color_override("font_color", Color("ffd7a1"))
+	status_label.add_theme_color_override("font_shadow_color", Color(0, 0, 0, 0.9))
+	status_label.add_theme_constant_override("shadow_offset_x", 1)
+	status_label.add_theme_constant_override("shadow_offset_y", 1)
+	status_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	add_child(status_label)
+	strategic_map = StrategicMap.new()
+	add_child(strategic_map)
+	strategic_map.closed.connect(func(): pass)
+
+func _unhandled_input(event: InputEvent) -> void:
+	if event is InputEventKey and event.pressed and not event.echo and event.ctrl_pressed and event.keycode == KEY_M:
+		workspace.toggle_minimap()
+		get_viewport().set_input_as_handled()
 
 func _tab_changed(index: int) -> void:
 	summary_label.visible = index == 1
@@ -211,15 +237,32 @@ func _tab_changed(index: int) -> void:
 	if index == 0: want_frame = true
 	else: want_world = true
 
-func _game_menu(id: int) -> void:
-	match id:
-		0: _choose_save()
-		1: _reflow_canvas()
-		2: DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_WINDOWED if DisplayServer.window_get_mode() == DisplayServer.WINDOW_MODE_FULLSCREEN else DisplayServer.WINDOW_MODE_FULLSCREEN)
-		3: tabs.current_tab = 1 if tabs.current_tab == 0 else 0
-		4: _connect()
-		5: _poll()
-		6: _choose_snapshot()
+func _apply_ui_event(action: String) -> void:
+	match action:
+		"load_save": _choose_save()
+		"reflow": _reflow_canvas()
+		"fullscreen":
+			DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_WINDOWED if DisplayServer.window_get_mode() == DisplayServer.WINDOW_MODE_FULLSCREEN else DisplayServer.WINDOW_MODE_FULLSCREEN)
+		"native_map": tabs.current_tab = 1 if tabs.current_tab == 0 else 0
+		"strategic_map": _toggle_strategic_map()
+		"minimap": workspace.toggle_minimap()
+		"battle_reports": report_panel.popup_centered()
+		"music": _toggle_music()
+		"refresh": _poll()
+		"reconnect": _connect()
+		"snapshot": _choose_snapshot()
+
+func _toggle_strategic_map() -> void:
+	if strategic_map.visible:
+		strategic_map.visible = false
+	elif world != null:
+		strategic_map.set_world(world)
+		strategic_map.open()
+
+func _toggle_music() -> void:
+	if frame.is_empty() or not bridge.is_authenticated: return
+	var audio: Dictionary = frame.get("audio", {})
+	_queue_action("set_audio", {"music": not bool(audio.get("music", false)), "context": frame.context})
 
 func _button(parent: Node, text: String, action: Callable) -> Button:
 	var button := Button.new()
@@ -234,8 +277,14 @@ func _connect() -> void:
 	bridge.connect_bridge(connection_path)
 	dialog_bridge.connect_bridge(connection_path)
 	input_bridge.connect_bridge(connection_path)
+	report_bridge.disconnect_bridge()
 
 func _authenticated(info: Dictionary) -> void:
+	runtime_capabilities = info.get("capabilities", [])
+	audio_manager.configure(bridge.config)
+	if "get_audio_events" in runtime_capabilities: audio_bridge.connect_bridge(connection_path)
+	if "get_ui_events" in runtime_capabilities: ui_bridge.connect_bridge(connection_path)
+	if "get_live_reports" in runtime_capabilities: report_bridge.connect_bridge(connection_path)
 	if not str(info.get("icon_png", "")).is_empty():
 		var icon := Image.new()
 		if icon.load_png_from_buffer(Marshalls.base64_to_raw(info.icon_png)) == OK:
@@ -249,7 +298,40 @@ func _authenticated(info: Dictionary) -> void:
 	poll_timer.start()
 	_poll()
 
+## Keep the original interface at native pixel size on wide windows. The original screen
+## controllers lay out toolbars at the edges and give the map the extra width.
+func _maybe_auto_scale() -> void:
+	if not auto_scaling or frame.is_empty() or reflow_pending: return
+	if bridge == null or not bridge.is_authenticated: return
+	var available := workspace.size
+	if available.x < 1280 or available.y < 768: return
+	var ratio := available.x / maxf(1.0, available.y)
+	if ratio < 1.95:
+		if workspace.display_scale > 0 and frame.width <= available.x + 8:
+			workspace.display_scale = 0.0
+			workspace.view_offset = Vector2.ZERO
+			workspace.queue_redraw()
+		return
+	var target := Vector2i(clampi(int(available.x), 1280, 3840), clampi(int(available.y), 768, 2160))
+	if absi(target.x - int(frame.width)) <= 16 and absi(target.y - int(frame.height)) <= 16:
+		if workspace.display_scale != 1.0:
+			workspace.display_scale = 1.0
+			workspace.view_offset = Vector2.ZERO
+			workspace.queue_redraw()
+		return
+	# Reflow mutates the original screen and must not race a popup, order, or AI turn.
+	if frame.get("screen", "") != "PlayScreenClass2" or frame.get("busy", false) or int(frame.get("order_type", 0)) != 0:
+		workspace.display_scale = 0.0
+		return
+	if Time.get_ticks_msec() < next_reflow_check: return
+	next_reflow_check = Time.get_ticks_msec() + 1500
+	reflow_pending = true
+	workspace.display_scale = 0.0
+	workspace.queue_redraw()
+	_queue_action("resize_canvas", {"width": target.x, "height": target.y, "context": frame.context})
+
 func _process(_delta: float) -> void:
+	_maybe_auto_scale()
 	if not metrics_path.is_empty() and Time.get_ticks_msec() >= next_metrics:
 		next_metrics = Time.get_ticks_msec() + 1000
 		var output := FileAccess.open(metrics_path, FileAccess.WRITE)
@@ -293,11 +375,25 @@ func _process(_delta: float) -> void:
 		elif Time.get_ticks_msec() >= next_dialog:
 			next_dialog = Time.get_ticks_msec() + 350
 			dialog_bridge.request("get_dialog")
+	# A queued dialog/query can wait behind synchronous simulation work. Report reads use an
+	# independent socket and immutable engine publications, so they never wait for that dispatcher.
+	if report_bridge != null and report_bridge.is_authenticated and report_bridge.pending.is_empty() and Time.get_ticks_msec() >= next_reports:
+		next_reports = Time.get_ticks_msec() + 500
+		report_bridge.request("get_live_reports", {"after": report_panel.latest, "epoch": report_panel.epoch})
+	if audio_bridge != null and audio_bridge.is_authenticated and audio_bridge.pending.is_empty() and Time.get_ticks_msec() >= next_audio:
+		next_audio = Time.get_ticks_msec() + 40
+		audio_bridge.request("get_audio_events", {"after": audio_manager.last_sequence})
+	if ui_bridge != null and ui_bridge.is_authenticated and ui_bridge.pending.is_empty() and Time.get_ticks_msec() >= next_ui:
+		next_ui = Time.get_ticks_msec() + 100
+		ui_bridge.request("get_ui_events", {"after": ui_cursor})
 	if bridge == null or not bridge.is_authenticated or not bridge.pending.is_empty(): return
-	if shared_frames.path.is_empty() and (want_frame or not want_world and tabs.current_tab == 0 and Time.get_ticks_msec() >= next_frame or not deferred_system.is_empty()):
+	if shared_frames.path.is_empty() and (want_frame or not want_world and tabs.current_tab == 0 and Time.get_ticks_msec() >= next_frame):
 		want_frame = false
 		next_frame = Time.get_ticks_msec() + 150
 		bridge.request("get_ui_frame", {"last_frame_id": frame.get("frame_id", "")})
+	elif want_manifest:
+		want_manifest = false
+		bridge.request("get_render_manifest")
 	elif want_world:
 		want_world = false
 		_poll()
@@ -325,6 +421,7 @@ func _response(command: String, data: Dictionary) -> void:
 			_show_hex(hex, data.get("units", []))
 	elif command == "get_ui_frame":
 		frame = data
+		audio_manager.apply_state(frame.get("audio", {}))
 		if world != null and not frame.get("busy", false) and frame.get("context", "") != world.data.get("context", ""): want_world = true
 		var error: String = workspace.set_frame(data)
 		var timestamp := int(data.get("last_input_timestamp", 0))
@@ -334,15 +431,22 @@ func _response(command: String, data: Dictionary) -> void:
 			if input_latencies.size() > 256: input_latencies.pop_front()
 		if not error.is_empty(): status_label.text = error
 		else: status_label.visible = false
-		if not deferred_system.is_empty():
-			var system := deferred_system
-			deferred_system = ""
-			_queue_action("open_system", {"system": system, "context": frame.context, "frame_id": frame.frame_id})
+	elif command == "get_render_manifest":
+		var asset_dir := str(bridge.config.get("asset_dir", ""))
+		var error: String = map_view.accept_manifest(data, asset_dir)
+		strategic_map.accept_manifest(data, asset_dir)
+		if not error.is_empty(): status_label.text = error
+		else: source_label.text = "Godot shader terrain · native roads and counters · experimental border rendering"
 	elif command == "get_map_tiles":
 		var error: String = map_view.accept_tiles(data)
 		if not error.is_empty(): status_label.text = error
 		source_label.text = "Original game graphics · %d cached hexes · native scaling" % map_view.tiles.size()
+	elif command == "set_audio":
+		frame["audio"] = data.get("audio", frame.get("audio", {}))
+		audio_manager.apply_state(frame["audio"])
+		want_frame = true
 	elif command in ["ui_input", "open_system", "select_unit", "move_unit", "load_save", "dialog_action", "resize_canvas"]:
+		if command == "resize_canvas": reflow_pending = false
 		want_frame = true
 		want_world = tabs.current_tab == 1 or command == "load_save"
 		if command == "load_save":
@@ -350,11 +454,16 @@ func _response(command: String, data: Dictionary) -> void:
 			map_view.world = null
 			map_view.tiles.clear()
 			map_view.queue_redraw()
+			workspace.set_world(null)
+			strategic_map.set_world(null)
 			poll_timer.start()
 			status_label.text = "Loading a private copy of the selected save…"
 
-func _command_failed(_command: String, code: String, _message: String) -> void:
+func _command_failed(command: String, code: String, _message: String) -> void:
 	command_errors += 1
+	if command == "resize_canvas":
+		reflow_pending = false
+		next_reflow_check = Time.get_ticks_msec() + 4000
 	if code in ["stale_frame", "stale_context", "not_ready", "busy"]:
 		want_frame = true
 		next_frame = Time.get_ticks_msec() + 1000
@@ -420,11 +529,6 @@ func _ui_input(arguments: Dictionary) -> void:
 	arguments["frame_id"] = frame.frame_id
 	_queue_action("ui_input", arguments)
 
-func _open_system(index: int) -> void:
-	tabs.current_tab = 0
-	deferred_system = SYSTEMS[index]
-	want_frame = true
-
 func _formation_selected(index: int) -> void:
 	selected_unit = world.units.get(selected, [])[index]
 	move_button.disabled = not writable
@@ -461,6 +565,7 @@ func _choose_save() -> void:
 func _reflow_canvas() -> void:
 	if frame.is_empty(): return
 	var dimensions: Vector2 = workspace.size
+	reflow_pending = true
 	_queue_action("resize_canvas", {"width": clampi(int(dimensions.x), 1280, 3840), "height": clampi(int(dimensions.y), 768, 2160), "context": frame.context})
 
 func _failed(message: String) -> void:
@@ -478,6 +583,11 @@ func _accept_snapshot(data: Dictionary, origin: String) -> void:
 		return
 	world = next_world
 	map_view.set_world(world)
+	workspace.set_world(world)
+	strategic_map.set_world(world)
+	if bridge.is_authenticated and "get_render_manifest" in runtime_capabilities and render_manifest_context != str(data.get("context", "")):
+		render_manifest_context = str(data.get("context", ""))
+		want_manifest = true
 	if world.hexes.has(selected):
 		map_view.selected = selected
 		_show_hex(world.hexes[selected], world.units.get(selected, []))
@@ -547,6 +657,7 @@ func _open_snapshot(path: String) -> void:
 	bridge.disconnect_bridge()
 	dialog_bridge.disconnect_bridge()
 	input_bridge.disconnect_bridge()
+	report_bridge.disconnect_bridge()
 	shared_frames.open_file("")
 	writable = false
 	poll_timer.stop()

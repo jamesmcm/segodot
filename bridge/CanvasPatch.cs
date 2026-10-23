@@ -26,7 +26,7 @@ namespace Segodot.Bridge
             if (!SharedFrames.Enabled || !SharedFrames.Offscreen || __instance.Screeny == null) return true;
             if (composing) return false;
             composing = true;
-            try { __instance.Screeny.Paint(); }
+            try { SharedFrames.ComposedBitmap = __instance.Screeny.Paint(); }
             finally { composing = false; }
             return false;
         }

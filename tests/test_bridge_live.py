@@ -82,6 +82,47 @@ class LiveBridgeTests(unittest.TestCase):
                 client.request("invoke_arbitrary_game_method", unit_id=-1)
             self.assertTrue(client.request("get_world_summary")["ready"])
 
+    def test_audio_and_ui_event_feeds(self):
+        with BridgeClient(CONNECTION) as client:
+            self.assertIn("get_audio_events", client.hello["capabilities"])
+            self.assertIn("get_ui_events", client.hello["capabilities"])
+            audio = client.request("get_audio_events")
+            ui = client.request("get_ui_events")
+            self.assertIsInstance(audio["latest"], int)
+            self.assertIsInstance(ui["latest"], int)
+            self.assertIsInstance(audio["events"], list)
+            self.assertIsInstance(ui["events"], list)
+
+    def test_render_manifest_and_report_replay(self):
+        with BridgeClient(CONNECTION) as client:
+            manifest = client.request("get_render_manifest")
+            self.assertEqual(manifest["hex_size"], [128, 96])
+            self.assertEqual(manifest["column_step"], 106)
+            for terrain in manifest["terrains"]:
+                path = terrain["texture"]
+                self.assertNotIn("\\", path)
+                self.assertFalse(Path(path).is_absolute())
+                self.assertNotIn("..", Path(path).parts)
+            feed = client.request("get_live_reports")
+            self.assertLessEqual(len(feed["reports"]), feed["retained_limit"])
+            self.assertEqual([r["sequence"] for r in feed["reports"]], sorted({r["sequence"] for r in feed["reports"]}))
+            for report in feed["reports"]:
+                self.assertEqual(report["observer"], feed["observer"])
+                # Raw battle steps contain concealed individuals; the native summary must not
+                # export them before the original per-step visibility filters are ported.
+                self.assertNotIn("steps", report)
+                for loss in report["losses"]:
+                    if loss["known"]:
+                        self.assertEqual(loss["start"], loss["dead"] + loss["surviving"])
+                    else:
+                        self.assertEqual((loss["start"], loss["dead"], loss["surviving"]), (-1, -1, -1))
+            empty = client.request("get_live_reports", epoch=feed["epoch"], after=feed["latest"])
+            self.assertEqual(empty["reports"], [])
+            replay = client.request("get_live_reports", epoch="expired", after=feed["latest"])
+            self.assertEqual(feed, replay)
+        _, _, response = self.raw(dict(id=1, command="get_live_reports"))
+        self.assertEqual(response["error"]["code"], "unauthorized")
+
     def test_fragmented_messages_and_malformed_request(self):
         _, stream, response = self.raw(self.hello())
         self.assertEqual(response["status"], "ok")

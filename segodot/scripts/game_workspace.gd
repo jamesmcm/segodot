@@ -19,6 +19,10 @@ var pan_sent := false
 var zoom_pending := 0
 var zoom_anchor := Vector2i.ZERO
 var upload_usec := 0
+var world: RefCounted
+var minimap_texture: ImageTexture
+var minimap_visible := true
+var minimap_context := ""
 const HOVER_INTERVAL_MS := 40
 const BGRA_SHADER = "shader_type canvas_item; varying vec4 tint; void vertex() { tint = COLOR; } void fragment() { vec4 c = texture(TEXTURE, UV); COLOR = vec4(c.b, c.g, c.r, 1.0) * tint; }"
 
@@ -76,6 +80,82 @@ func set_frame(value: Dictionary) -> String:
 	queue_redraw()
 	return ""
 
+func set_world(value: RefCounted) -> void:
+	world = value
+	if world == null:
+		minimap_texture = null
+		minimap_context = ""
+		queue_redraw()
+		return
+	var context := str(world.data.get("context", ""))
+	if context == minimap_context and minimap_texture != null: return
+	minimap_context = context
+	var image := Image.create(world.width, world.height, false, Image.FORMAT_RGBA8)
+	for coord: Vector2i in world.hexes:
+		var hex: Dictionary = world.hexes[coord]
+		var color := _minimap_terrain(hex)
+		var owner := int(hex.get("regime", -1))
+		if owner >= 0 and hex.get("visibility", "") != "unknown":
+			color = color.lerp(world.regime_color(owner), 0.45)
+		if hex.get("visibility", "") == "remembered": color = color.darkened(0.35)
+		image.set_pixelv(coord, color)
+	for coord: Vector2i in world.units:
+		image.set_pixelv(coord, Color("fff2b8"))
+	minimap_texture = ImageTexture.create_from_image(image)
+	queue_redraw()
+
+func _minimap_terrain(hex: Dictionary) -> Color:
+	if hex.get("visibility", "") == "unknown": return Color("141d27")
+	var terrain_name: String = world.terrain_name(hex).to_lower()
+	var color := Color("8c8961")
+	if "sea" in terrain_name or "ocean" in terrain_name or "water" in terrain_name or "lake" in terrain_name:
+		color = Color("31556d")
+	elif "mountain" in terrain_name or "volcan" in terrain_name:
+		color = Color("777b82")
+	elif "forest" in terrain_name or "jungle" in terrain_name:
+		color = Color("3f6350")
+	elif "hill" in terrain_name:
+		color = Color("827359")
+	elif "desert" in terrain_name or "sand" in terrain_name or "dune" in terrain_name:
+		color = Color("b39a6b")
+	elif "snow" in terrain_name or "ice" in terrain_name or "glacier" in terrain_name:
+		color = Color("a4bcc2")
+	elif "plain" in terrain_name or "grass" in terrain_name:
+		color = Color("7a8b59")
+	return color
+
+func minimap_rect() -> Rect2:
+	if minimap_texture == null: return Rect2()
+	var width := clampf(size.x * 0.20, 180.0, 300.0)
+	var map_ratio := (float(world.height) * 96.0) / maxf(1.0, float(world.width) * 106.0)
+	var height := clampf(width * map_ratio, 80.0, 220.0)
+	return Rect2(size - Vector2(width, height) - Vector2(16, 16), Vector2(width, height))
+
+func toggle_minimap() -> void:
+	minimap_visible = not minimap_visible
+	queue_redraw()
+
+func _draw_minimap() -> void:
+	var rect := minimap_rect()
+	if rect.size.x <= 0 or rect.size.y <= 0: return
+	draw_rect(rect.grow(5), Color(0.02, 0.03, 0.04, 0.86))
+	draw_rect(rect.grow(5), Color("7b725d"), false, 1.5)
+	draw_string(ThemeDB.fallback_font, rect.position + Vector2(4, -8), "MINIMAP", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color("e6dcc3"))
+	draw_texture_rect(minimap_texture, rect, false)
+	draw_rect(rect, Color(0.55, 0.51, 0.42, 0.85), false, 1.0)
+	var camera: Array = frame.get("camera", [])
+	var map_rect: Array = frame.get("map_rect", [])
+	if camera.size() == 3 and map_rect.size() == 4:
+		var zoom := clampi(int(camera[2]) + 1, 0, 2)
+		var column_step: float = [27.0, 53.0, 106.0][zoom]
+		var row_step: float = [24.0, 48.0, 96.0][zoom]
+		var columns := float(map_rect[2]) / column_step
+		var rows := float(map_rect[3]) / row_step
+		var view := Rect2(
+			rect.position + Vector2(float(camera[0]) / world.width, float(camera[1]) / world.height) * rect.size,
+			Vector2(columns / world.width, rows / world.height) * rect.size).intersection(rect)
+		draw_rect(view, Color("ffe39a"), false, 1.5)
+
 func source_point(point: Vector2) -> Vector2i:
 	if texture == null or not image_rect.has_point(point):
 		return Vector2i(-1, -1)
@@ -89,6 +169,7 @@ func _draw() -> void:
 	var scale_factor := display_scale if display_scale > 0 else minf(size.x / texture.get_width(), size.y / texture.get_height())
 	image_rect = Rect2((size - texture.get_size() * scale_factor) / 2 + view_offset, texture.get_size() * scale_factor)
 	draw_texture_rect(texture, image_rect, false)
+	if minimap_visible: _draw_minimap()
 
 func _process(_delta: float) -> void:
 	if not is_visible_in_tree(): return

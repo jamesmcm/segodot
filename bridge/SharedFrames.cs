@@ -41,7 +41,7 @@ namespace Segodot.Bridge
             object path, offscreen;
             if (!config.TryGetValue("frame_path", out path) || String.IsNullOrEmpty(Convert.ToString(path))) return;
             string file = Convert.ToString(path);
-            if (file.StartsWith("/")) file = "Z:" + file.Replace('/', '\\');
+            file = LibraryRuntime.NativePath(file);
             stream = new FileStream(file, FileMode.Create, FileAccess.ReadWrite, FileShare.ReadWrite | FileShare.Delete, 4096);
             stream.SetLength(HeaderBytes + 2L * SlotSize);
             stream.Position = 0;
@@ -51,6 +51,7 @@ namespace Segodot.Bridge
             Offscreen = config.TryGetValue("offscreen_rendering", out offscreen) && offscreen is bool && (bool)offscreen;
         }
 
+        internal static Bitmap ComposedBitmap;
         internal static Dictionary<string, object> Publish(Form1 form, bool force = false)
         {
             if (!Enabled || publishing || Workspace.Loading || form.Screeny == null) return null;
@@ -58,7 +59,7 @@ namespace Segodot.Bridge
             if (!force && (now - lastCapture) * 1000.0 / Stopwatch.Frequency < 4) return null;
             var game = DrawMod.TGame;
             if (game == null || game.Data == null || game.EditObj == null) return null;
-            var bitmap = bitmapField.GetValue(form.Screeny) as Bitmap;
+            var bitmap = ComposedBitmap ?? bitmapField.GetValue(form.Screeny) as Bitmap;
             if (bitmap == null) return null;
             publishing = true;
             var watch = Stopwatch.StartNew();
