@@ -22,8 +22,8 @@ void fragment() {
     for (int dx = -1; dx <= 1; dx++) {
         float x = column + float(dx);
         float row = floor(world.y / 96.0 - mod(x, 2.0) * 0.5 + 0.5);
-        for (int dy = -1; dy <= 1; dy++) {
-            float y = row + float(dy);
+        {
+            float y = row;
             vec2 center = vec2(x * 106.0, (y + mod(x, 2.0) * 0.5) * 96.0);
             vec2 delta = abs(world - center);
             float distance_squared = dot(delta, delta);

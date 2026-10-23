@@ -3,6 +3,7 @@ extends RefCounted
 var data: Dictionary = {}
 var hexes: Dictionary = {}
 var units: Dictionary = {}
+var contacts: Dictionary = {}
 var terrains: Dictionary = {}
 var regimes: Dictionary = {}
 var width := 0
@@ -62,6 +63,14 @@ func load_snapshot(value: Dictionary) -> String:
 		if not next_units.has(coord):
 			next_units[coord] = []
 		next_units[coord].append(unit)
+	if not value.get("contacts", []) is Array: return "Invalid map contacts."
+	var next_contacts: Dictionary = {}
+	for contact: Variant in value.get("contacts", []):
+		if not contact is Dictionary or not _integer(contact.get("x")) or not _integer(contact.get("y")) or not _integer(contact.get("regime")):
+			return "Invalid map contact."
+		var coord := Vector2i(int(contact.x), int(contact.y))
+		if not next_hexes.has(coord): return "Contact coordinate is outside the map."
+		next_contacts[coord] = contact
 	var next_terrains: Dictionary = {}
 	for terrain: Variant in value.terrains:
 		if not terrain is Dictionary or not _integer(terrain.get("index")) or not terrain.get("name") is String:
@@ -82,6 +91,7 @@ func load_snapshot(value: Dictionary) -> String:
 	height = int(map.height)
 	hexes = next_hexes
 	units = next_units
+	contacts = next_contacts
 	terrains = next_terrains
 	regimes = next_regimes
 	return ""

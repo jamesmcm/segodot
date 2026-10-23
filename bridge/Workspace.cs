@@ -163,6 +163,7 @@ namespace Segodot.Bridge
             }
             if (command == "get_systems") return O("systems", Systems(game, form));
             if (command == "get_map_tiles") return Tiles(game, form, request);
+            if (command == "get_map_counters") return Counters(game, form, request);
             if (command == "get_operation")
             {
                 object result;
@@ -176,7 +177,7 @@ namespace Segodot.Bridge
                 throw new BridgeError("unknown_command", "Unsupported bridge command.");
             string kind = request.ContainsKey("kind") ? Convert.ToString(request["kind"]) : "";
             bool presentationOnly = command == "ui_input"
-                && (kind == "move" || kind == "pan" || kind == "zoom" || kind == "wheel");
+                && (kind == "move" || kind == "pan" || kind == "zoom" || kind == "wheel" || kind == "center");
             if (!AllowWrite && command != "load_save" && command != "resize_canvas" && !presentationOnly)
                 throw new BridgeError("read_only", "This session was launched with writes disabled.");
             string operation = Text(request, "operation_id");
@@ -597,6 +598,29 @@ namespace Segodot.Bridge
         private static void Input(GameClass game, Form1 form, Dictionary<string, object> request)
         {
             string kind = Text(request, "kind");
+            if (kind == "center")
+            {
+                if (!GameAdapter.Ready(game, form) || MapRect(form).Length != 4)
+                    throw new BridgeError("not_ready", "Camera centering requires the active player's map.");
+                int targetX = I(request, "x"), targetY = I(request, "y");
+                var map = game.Data.MapObj[game.EditObj.MapSelected];
+                if (targetX < 0 || targetY < 0 || targetX > map.MapWidth || targetY > map.MapHeight)
+                    throw new BridgeError("invalid_argument", "Camera target is outside the map.");
+                int previousX = game.SelectX, previousY = game.SelectY;
+                try
+                {
+                    game.SelectX = targetX; game.SelectY = targetY;
+                    game.HandyFunctionsObj.SetcornerXY2();
+                }
+                finally { game.SelectX = previousX; game.SelectY = previousY; }
+                // Only the map's cached terrain changes. Refreshing every sidebar, unit pane
+                // and toolbar here adds hundreds of milliseconds to each minimap click.
+                foreach (var window in Windows(form))
+                    if (window is MapWindowClass2) window.DoRefresh();
+                form.Screeny.FlagAll();
+                form.PaintScreeny();
+                return;
+            }
             if (kind == "pan") { Pan(game, form, request); return; }
             if (kind == "zoom" || kind == "wheel") { Zoom(game, form, request); return; }
             if (kind == "key")
@@ -769,6 +793,41 @@ namespace Segodot.Bridge
                 }
             }
             throw new BridgeError("order_unavailable", "Destination is obscured by the original interface; use its map to complete the order.");
+        }
+
+        private static object Counters(GameClass game, Form1 form, Dictionary<string, object> request)
+        {
+            if (!GameAdapter.Ready(game, form)) throw new BridgeError("not_ready", "Counters require an idle human player's map.");
+            if (Text(request, "context") != Context(game) || Text(request, "graphics_revision") != GraphicsRevision)
+                throw new BridgeError("stale_context", "Refresh formation graphics after changing the game state.");
+            var units = new List<int>();
+            int mapIndex = game.EditObj.MapSelected;
+            for (int i = 0; i <= game.Data.UnitCounter; i++)
+            {
+                var unit = game.Data.UnitObj[i];
+                if (unit != null && unit.Regime == game.Data.Turn && unit.Map == mapIndex
+                    && unit.PreDef == -1 && unit.X >= 0 && unit.Y >= 0) units.Add(i);
+            }
+            var entries = new List<object>();
+            using (var atlas = new Bitmap(80 * 16, 80 * Math.Max(1, (units.Count + 15) / 16), PixelFormat.Format32bppArgb))
+            {
+                using (var graphics = Graphics.FromImage(atlas))
+                {
+                    for (int i = 0; i < units.Count; i++)
+                    {
+                        int x = i % 16 * 80, y = i / 16 * 80;
+                        graphics.SetClip(new Rectangle(x, y, 80, 80));
+                        game.CustomBitmapObj.DrawUnitBig(units[i], false, graphics, x, y);
+                        entries.Add(O("unit", units[i], "rect", new[] { x, y, 80, 80 }));
+                    }
+                }
+                using (var stream = new MemoryStream())
+                {
+                    atlas.Save(stream, ImageFormat.Png);
+                    return O("context", Context(game), "graphics_revision", GraphicsRevision,
+                        "png", Convert.ToBase64String(stream.ToArray()), "counters", entries);
+                }
+            }
         }
 
         private static object Tiles(GameClass game, Form1 form, Dictionary<string, object> request)

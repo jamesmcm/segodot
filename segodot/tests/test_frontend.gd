@@ -54,6 +54,23 @@ func _run() -> void:
 	var before: Vector2 = (anchor - map.pan) / map.zoom
 	map.zoom_at(anchor, 1.7)
 	check(before.distance_to((anchor - map.pan) / map.zoom) < 0.001, "Wheel zoom must keep the cursor's world point fixed")
+	await process_frame
+	var builds: int = map.overlay_builds
+	var commands := 0
+	for chunk in map.overlay_root.get_children(): commands += chunk.builds
+	for step in range(20): map.zoom_at(anchor, 1.01)
+	map.pan += Vector2(170, -50)
+	map._update_camera()
+	await process_frame
+	var after_commands := 0
+	for chunk in map.overlay_root.get_children(): after_commands += chunk.builds
+	check(map.overlay_builds == builds and commands == after_commands, "Pan/zoom must reuse retained overlay commands")
+	var camera := map.pan
+	map.selected = Vector2i.ZERO
+	map.set_world(world)
+	check(map.pan == camera and map.selected == Vector2i.ZERO, "Snapshot refresh preserves the camera and selection")
+	map.clear_world()
+	check(map.overlay_root.get_child_count() == 0 and not map.terrain_renderer.visible, "Loading clears the old world's terrain and overlays")
 	map.free()
 	# Initial snapshots arrive while the native tab is hidden and has no laid-out viewport.
 	var hidden_parent := Control.new()
@@ -93,6 +110,24 @@ func _run() -> void:
 	check(inputs[2].key == 187, "Punctuation shortcuts must use Windows virtual keys")
 	workspace._release_keys()
 	check(not inputs.back().pressed and workspace.held_keys.is_empty(), "Lost focus must release original held keys")
+	workspace.size = Vector2(1440, 900)
+	workspace.set_world(world)
+	check(workspace.minimap.visible, "A loaded world displays the native minimap")
+	var initial_width: float = workspace.minimap.size.x
+	workspace.minimap.expand_button.pressed.emit()
+	check(workspace.minimap.size.x > initial_width, "Minimap expands within the available window")
+	var targets: Array = []
+	workspace.camera_requested.connect(func(coord): targets.append(coord))
+	var click := InputEventMouseButton.new()
+	click.button_index = MOUSE_BUTTON_LEFT
+	click.pressed = true
+	click.position = workspace.minimap.map.center_of(Vector2i(1, 0)) * workspace.minimap.map.zoom + workspace.minimap.map.pan
+	workspace.minimap.map._gui_input(click)
+	check(targets == [Vector2i(1, 0)], "Minimap click emits game-native coordinates without clicking controls underneath")
+	workspace.toggle_minimap()
+	check(not workspace.minimap.visible, "The minimap toggle hides its controls as well as its drawing")
+	workspace.set_world(null)
+	check(workspace.minimap.map.world == null, "Loading cannot retain the previous minimap world")
 	workspace.free()
 	var reports := preload("res://scripts/battle_reports.gd").new()
 	root.add_child(reports)

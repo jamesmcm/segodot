@@ -10,7 +10,7 @@ namespace Segodot.Bridge
         internal const string SupportedVersion = "1.0.9669.24910";
         internal const string SupportedHash = "50a932e6f9f097452f2cdbc6bb5d22eb03263d469daf814553800cb42e855cd7";
         internal static readonly string[] Commands = { "get_render_manifest", "get_live_reports", "get_audio_events", "get_ui_events", "get_runtime_info", "get_world_summary", "get_snapshot", "get_hex_details",
-            "get_ui_frame", "get_map_tiles", "get_systems", "get_operation", "load_save",
+            "get_ui_frame", "get_map_tiles", "get_map_counters", "get_systems", "get_operation", "load_save",
             "ui_input", "open_system", "select_unit", "move_unit", "get_dialog", "dialog_action", "resize_canvas", "set_audio" };
         private static long sequence;
 
@@ -148,9 +148,19 @@ namespace Segodot.Bridge
             for (int i = 0; i <= game.Data.LandscapeTypeCounter && i < game.Data.LandscapeTypeObj.Length; i++)
                 if (game.Data.LandscapeTypeObj[i] != null)
                     terrains.Add(Obj("index", i, "name", game.Data.LandscapeTypeObj[i].Name));
-            // Only publish the current player's regime and units in this first adapter.
+            // Names and colours for discovered regimes, including remembered ownership.
+            var knownOwners = new HashSet<int>();
+            knownOwners.Add(game.Data.Turn);
+            foreach (Dictionary<string, object> hex in hexes)
+                if ((int)hex["regime"] >= 0) knownOwners.Add((int)hex["regime"]);
+            var regimes = new List<object>();
+            foreach (int owner in knownOwners)
+                if (owner <= game.Data.RegimeCounter)
+                {
+                    var known = game.Data.RegimeObj[owner];
+                    regimes.Add(Obj("index", owner, "name", known.Name, "color", new[] { known.Red, known.Green, known.Blue }));
+                }
             int player = game.Data.Turn;
-            var regime = game.Data.RegimeObj[player];
             return Obj("type", "snapshot", "protocol", 1, "source", "live", "snapshot_id", ++sequence,
                 "game_version", typeof(GameClass).Assembly.GetName().Version.ToString(),
                 "round", game.Data.Round, "player_regime", player, "read_only", !Workspace.AllowWrite,
@@ -158,9 +168,8 @@ namespace Segodot.Bridge
                 "selected_unit", game.EditObj.UnitSelected,
                 "map", Obj("index", mapIndex, "name", map.Name, "width", map.HexObj.GetLength(0),
                     "height", map.HexObj.GetLength(1), "wrap_x", map.MapLoop, "coordinates", "odd-q"),
-                "terrains", terrains, "regimes", new[] { Obj("index", player, "name", regime.Name,
-                    "color", new[] { regime.Red, regime.Green, regime.Blue }) },
-                "hexes", hexes, "units", Units(game, mapIndex, -1, -1));
+                "terrains", terrains, "regimes", regimes,
+                "hexes", hexes, "units", Units(game, mapIndex, -1, -1), "contacts", Contacts(game, mapIndex));
         }
 
         private static object Hex(GameClass game, HexClass hex, int x, int y)
@@ -170,7 +179,8 @@ namespace Segodot.Bridge
             int terrain = visible ? hex.LandscapeType : hex.get_LastLT(player);
             string visibility = visible ? "visible" : terrain >= 0 ? "remembered" : "unknown";
             var result = Obj("x", x, "y", y, "visibility", visibility, "terrain", terrain,
-                "regime", visible ? hex.Regime : terrain >= 0 ? hex.get_LastReg(player) : -1);
+                "regime", visible ? hex.Regime : terrain >= 0 ? hex.get_LastReg(player) : -1,
+                "sprite", visible ? hex.SpriteNr : terrain >= 0 ? hex.get_LastSpr(player) : -1);
             if (visible)
             {
                 result["name"] = hex.Name ?? "";
@@ -182,6 +192,20 @@ namespace Segodot.Bridge
                     result["location"] = game.Data.LocObj[location].Name;
             }
             return result;
+        }
+
+        private static object Contacts(GameClass game, int mapIndex)
+        {
+            var contacts = new List<object>();
+            for (int i = 0; i <= game.Data.UnitCounter; i++)
+            {
+                var unit = game.Data.UnitObj[i];
+                if (unit == null || unit.Regime < 0 || unit.Regime == game.Data.Turn || unit.Map != mapIndex
+                    || unit.PreDef != -1 || unit.X < 0 || unit.Y < 0 || unit.OnBoard >= 0) continue;
+                if (game.HandyFunctionsObj.CanWeSeeUnit(i, game.Data.Turn) < 1) continue;
+                contacts.Add(Obj("x", unit.X, "y", unit.Y, "regime", unit.Regime));
+            }
+            return contacts;
         }
 
         private static object Units(GameClass game, int mapIndex, int x, int y)

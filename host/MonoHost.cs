@@ -158,6 +158,7 @@ internal static class MonoHost
         if (cursorPosition != null)
             harmony.Patch(cursorPosition, prefix: new HarmonyMethod(typeof(MonoHost).GetMethod("CursorPositionPrefix", BindingFlags.Static | BindingFlags.NonPublic)));
         PreferencesTab.Install(harmony);
+        BlueprintUi.Install(harmony);
         harmony.CreateClassProcessor(typeof(HistoryReportPatch)).Patch();
         harmony.CreateClassProcessor(typeof(InputBoxPatch)).Patch();
         harmony.CreateClassProcessor(typeof(FileDialogPatch)).Patch();

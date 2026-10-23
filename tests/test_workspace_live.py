@@ -90,6 +90,35 @@ class WorkspaceTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "stale_context"):
             self.client.request("get_map_tiles", **arguments)
 
+    def test_native_counter_atlas_and_revision_guard(self):
+        snapshot = self.client.request("get_snapshot")
+        arguments = dict(context=snapshot["context"], graphics_revision=snapshot["graphics_revision"])
+        atlas = self.client.request("get_map_counters", **arguments)
+        png = base64.b64decode(atlas["png"])
+        self.assertEqual(png[:8], b"\x89PNG\r\n\x1a\n")
+        self.assertEqual(struct.unpack(">I", png[16:20])[0], 1280)
+        self.assertEqual({entry["unit"] for entry in atlas["counters"]}, {unit["index"] for unit in snapshot["units"]})
+        arguments["graphics_revision"] = "old-graphics"
+        with self.assertRaisesRegex(RuntimeError, "stale_context"):
+            self.client.request("get_map_counters", **arguments)
+
+    def test_minimap_camera_center_is_view_only(self):
+        snapshot = self.client.request("get_snapshot")
+        frame = self.frame()
+        origin = frame["camera"]
+        target = snapshot["units"][0]
+        result = self.client.request("ui_input", operation_id=uuid.uuid4().hex, context=frame["context"],
+                                     frame_id="obsolete-canvas", kind="center", x=target["x"], y=target["y"])
+        self.assertEqual(result["status"], "applied")
+        after = self.client.request("get_snapshot")
+        self.assertEqual(after["selected_unit"], snapshot["selected_unit"])
+        self.assertEqual(after["graphics_revision"], snapshot["graphics_revision"])
+        self.assertEqual(after["units"], snapshot["units"])
+        self.assertEqual(len(self.frame()["camera"]), len(origin))
+        with self.assertRaisesRegex(RuntimeError, "invalid_argument"):
+            self.client.request("ui_input", operation_id=uuid.uuid4().hex, context=frame["context"],
+                                kind="center", x=-1, y=0)
+
     def test_write_guards_and_duplicate_suppression(self):
         if not WRITES:
             self.skipTest("Requires --exercise-writes and a disposable save")

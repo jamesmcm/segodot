@@ -1,6 +1,9 @@
+@static_unload
 extends ColorRect
 ## GPU terrain compositor. Reads installed PNGs and scalar engine metadata; no Mono raster calls.
 const TERRAIN_SHADER = preload("res://shaders/terrain.gdshader")
+static var texture_cache: Dictionary = {}
+var configuration_key := ""
 var manifest: Dictionary = {}
 var asset_dir := ""
 var layers: Dictionary = {}
@@ -41,12 +44,23 @@ func _resolve(relative: String) -> String:
 	return current
 
 func configure(value: Dictionary, directory: String) -> String:
+	var key := directory + JSON.stringify([value.get("terrains", []), value.get("effects", [])])
+	if active and configuration_key == key: return ""
+	configuration_key = key
 	active = false
 	visible = false
 	manifest = value
 	asset_dir = directory
-	layers.clear()
+	layers = {}
 	cached_entries.clear()
+	if texture_cache.has(key):
+		var cached: Dictionary = texture_cache[key]
+		layers = cached.layers.duplicate()
+		shader_material.set_shader_parameter("terrain_textures", cached.textures)
+		shader_material.set_shader_parameter("layer_settings", cached.settings)
+		shader_material.set_shader_parameter("layer_count", cached.count)
+		active = true
+		return ""
 	var paths: Dictionary = {}
 	var images: Array[Image] = []
 	var parameters: Array[Color] = []
@@ -90,7 +104,11 @@ func configure(value: Dictionary, directory: String) -> String:
 	var settings := Image.create(images.size(), 1, false, Image.FORMAT_RGBAF)
 	for i in range(parameters.size()): settings.set_pixel(i, 0, parameters[i])
 	shader_material.set_shader_parameter("terrain_textures", textures)
-	shader_material.set_shader_parameter("layer_settings", ImageTexture.create_from_image(settings))
+	var settings_texture := ImageTexture.create_from_image(settings)
+	shader_material.set_shader_parameter("layer_settings", settings_texture)
+	# Keep at most two world configurations; live views retain their own GPU references.
+	if texture_cache.size() >= 2: texture_cache.erase(texture_cache.keys()[0])
+	texture_cache[key] = {"layers": layers.duplicate(), "textures": textures, "settings": settings_texture, "count": float(images.size())}
 	shader_material.set_shader_parameter("layer_count", float(images.size()))
 	active = true
 	return ""

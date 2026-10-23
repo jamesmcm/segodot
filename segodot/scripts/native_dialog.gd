@@ -41,7 +41,7 @@ func present(data: Dictionary) -> void:
 	window.exclusive = true
 	window.min_size = Vector2i(500, 240)
 	window.size = Vector2i(720, 440)
-	if data.get("kind") in ["message", "input"]:
+	if data.get("kind") in ["message", "input", "choice"]:
 		var lines := 0
 		for line: String in str(data.get("prompt", "")).split("\n"):
 			lines += maxi(1, ceili(line.length() / 65.0))
@@ -65,8 +65,14 @@ func present(data: Dictionary) -> void:
 	var buttons := HBoxContainer.new()
 	buttons.alignment = BoxContainer.ALIGNMENT_END
 	column.add_child(buttons)
-	if data.get("kind") in ["message", "input"]:
+	if data.get("kind") in ["message", "input", "choice"]:
 		_label(contents, str(data.get("prompt", "")))
+		if data.kind == "choice":
+			var choice := OptionButton.new()
+			for entry: Dictionary in data.get("choices", []): choice.add_item(str(entry.text), int(entry.id))
+			choice.disabled = choice.item_count == 0
+			contents.add_child(choice)
+			fields["choice"] = choice
 		if data.kind == "input":
 			var input := LineEdit.new()
 			input.text = str(data.get("default", ""))
@@ -144,6 +150,8 @@ func _button(parent: Node, title: String, id: String, enabled: bool = true) -> B
 func _submit(button: String) -> void:
 	var args := {"dialog_id": dialog_id, "button": button}
 	if descriptor.get("kind") == "input": args["text"] = fields.text.text
+	if descriptor.get("kind") == "choice" and fields.choice.selected >= 0:
+		args["text"] = str(fields.choice.get_selected_id())
 	var values := {}
 	for id: String in fields:
 		var field: Control = fields[id]

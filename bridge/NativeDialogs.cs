@@ -95,7 +95,7 @@ namespace Segodot.Bridge
                 foreach (Dictionary<string, object> b in allowed) if ((string)b["id"] == button) found = true;
                 if (!found) throw new BridgeError("invalid_argument", "Unknown dialog button.");
                 object text;
-                bool textResult = active["kind"].ToString() == "input" || active["kind"].ToString() == "file";
+                bool textResult = active["kind"].ToString() == "input" || active["kind"].ToString() == "file" || active["kind"].ToString() == "choice";
                 answer = textResult ? button == "1" && request.TryGetValue("text", out text) && text is string ? (string)text : "" : button;
                 return GameAdapter.Obj("status", "answered");
             }
@@ -139,6 +139,15 @@ namespace Segodot.Bridge
                 "default_button", ((Dictionary<string, object>)buttons[Math.Min(buttons.Count - 1, ((int)style & 0x300) >> 8)])["id"]);
             answer = null;
             return Wait(input);
+        }
+
+        internal static string Choose(string title, string prompt, List<object> choices)
+        {
+            active = GameAdapter.Obj("active", true, "dialog_id", Guid.NewGuid().ToString("N"),
+                "kind", "choice", "title", title, "prompt", prompt, "choices", choices,
+                "buttons", new List<object> { GameAdapter.Obj("id", "1", "text", "Create"), GameAdapter.Obj("id", "2", "text", "Cancel") });
+            answer = null;
+            return Wait(true);
         }
 
         internal static bool ChooseFile(FileDialog dialog)

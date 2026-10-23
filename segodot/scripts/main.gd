@@ -29,6 +29,7 @@ var queued_actions: Array = []
 var next_frame := 0
 var want_frame := false
 var want_world := false
+var want_counters := false
 var selected_unit: Dictionary = {}
 var formations: OptionButton
 var move_button: Button
@@ -160,6 +161,7 @@ func _build_ui() -> void:
 	workspace = GameWorkspace.new()
 	workspace.name = "Game"
 	workspace.input_requested.connect(_ui_input)
+	workspace.camera_requested.connect(_navigate_to)
 	tabs.add_child(workspace)
 	var body := HSplitContainer.new()
 	body.name = "Native map"
@@ -203,7 +205,7 @@ func _build_ui() -> void:
 	move_button.disabled = true
 	var limitations := Label.new()
 	limitations.text = "Game: original layout, icons and orders.\nNative map: GPU terrain, fog and overlays.
-Border sheets and original counters are still being ported.\nChanges apply to the loaded copy."
+Terrain transitions, roads and formation counters.\nUse the Game view for all orders and map layers."
 	limitations.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	limitations.add_theme_color_override("font_color", Color("ccb98a"))
 	side.add_child(limitations)
@@ -223,6 +225,7 @@ Border sheets and original counters are still being ported.\nChanges apply to th
 	status_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(status_label)
 	strategic_map = StrategicMap.new()
+	strategic_map.camera_requested.connect(_navigate_to)
 	add_child(strategic_map)
 	strategic_map.closed.connect(func(): pass)
 
@@ -258,6 +261,7 @@ func _toggle_strategic_map() -> void:
 	elif world != null:
 		strategic_map.set_world(world)
 		strategic_map.open()
+		want_counters = "get_map_counters" in runtime_capabilities
 
 func _toggle_music() -> void:
 	if frame.is_empty() or not bridge.is_authenticated: return
@@ -361,7 +365,7 @@ func _process(_delta: float) -> void:
 	var allowance := 3 if _camera_pipeline_allowed() else 1
 	if input_bridge != null and input_bridge.is_authenticated and input_bridge.pending.size() < allowance and not queued_actions.is_empty() and not frame.is_empty():
 		var action: Dictionary = _take_next_input()
-		if action.command == "ui_input" and action.arguments.get("kind") in ["key", "move", "pan", "zoom", "wheel"]:
+		if action.command == "ui_input" and action.arguments.get("kind") in ["key", "move", "pan", "zoom", "wheel", "center"]:
 			action.arguments["context"] = frame.context
 			action.arguments["frame_id"] = frame.frame_id
 		input_bridge.request(action.command, action.arguments)
@@ -397,10 +401,18 @@ func _process(_delta: float) -> void:
 	elif want_world:
 		want_world = false
 		_poll()
+	elif want_counters and world != null and frame.get("screen", "") == "PlayScreenClass2":
+		want_counters = false
+		bridge.request("get_map_counters", {"context": world.data.context, "graphics_revision": world.data.graphics_revision})
 	elif tabs.current_tab == 1 and world != null:
 		var needed: Array = map_view.needed_tiles()
 		if not needed.is_empty() and world.data.has("context"):
 			bridge.request("get_map_tiles", {"map": int(world.data.map.index), "context": world.data.context, "hexes": needed})
+
+func _navigate_to(coord: Vector2i) -> void:
+	map_view.center_on(coord)
+	if frame.get("screen", "") == "PlayScreenClass2" and not frame.get("busy", false):
+		_ui_input({"kind": "center", "x": coord.x, "y": coord.y})
 
 func _poll() -> void:
 	if bridge.is_authenticated and bridge.pending.is_empty():
@@ -422,7 +434,7 @@ func _response(command: String, data: Dictionary) -> void:
 	elif command == "get_ui_frame":
 		frame = data
 		audio_manager.apply_state(frame.get("audio", {}))
-		if world != null and not frame.get("busy", false) and frame.get("context", "") != world.data.get("context", ""): want_world = true
+		if world != null and not frame.get("busy", false) and (frame.get("context", "") != world.data.get("context", "") or frame.get("graphics_revision", "") != world.data.get("graphics_revision", "")): want_world = true
 		var error: String = workspace.set_frame(data)
 		var timestamp := int(data.get("last_input_timestamp", 0))
 		if timestamp > last_input_timestamp:
@@ -435,8 +447,13 @@ func _response(command: String, data: Dictionary) -> void:
 		var asset_dir := str(bridge.config.get("asset_dir", ""))
 		var error: String = map_view.accept_manifest(data, asset_dir)
 		strategic_map.accept_manifest(data, asset_dir)
+		workspace.accept_manifest(data, asset_dir)
 		if not error.is_empty(): status_label.text = error
 		else: source_label.text = "Godot shader terrain · native roads and counters · experimental border rendering"
+	elif command == "get_map_counters":
+		var error: String = map_view.accept_counters(data)
+		strategic_map.map_view.accept_counters(data)
+		if not error.is_empty(): status_label.text = error
 	elif command == "get_map_tiles":
 		var error: String = map_view.accept_tiles(data)
 		if not error.is_empty(): status_label.text = error
@@ -451,9 +468,7 @@ func _response(command: String, data: Dictionary) -> void:
 		want_world = tabs.current_tab == 1 or command == "load_save"
 		if command == "load_save":
 			world = null
-			map_view.world = null
-			map_view.tiles.clear()
-			map_view.queue_redraw()
+			map_view.clear_world()
 			workspace.set_world(null)
 			strategic_map.set_world(null)
 			poll_timer.start()
@@ -470,7 +485,7 @@ func _command_failed(command: String, code: String, _message: String) -> void:
 
 func _is_presentation(action: Dictionary) -> bool:
 	var kind: String = action.arguments.get("kind", "")
-	return action.command == "ui_input" and kind in ["move", "pan", "zoom", "wheel"]
+	return action.command == "ui_input" and kind in ["move", "pan", "zoom", "wheel", "center"]
 
 func _is_zoom(action: Dictionary) -> bool:
 	var kind: String = action.arguments.get("kind", "")
@@ -491,7 +506,7 @@ func _take_next_input() -> Dictionary:
 	return queued_actions.pop_front()
 
 func _queue_action(command: String, arguments: Dictionary) -> void:
-	var presentation: bool = command == "ui_input" and arguments.get("kind") in ["move", "pan", "zoom", "wheel"]
+	var presentation: bool = command == "ui_input" and arguments.get("kind") in ["move", "pan", "zoom", "wheel", "center"]
 	if not bridge.is_authenticated or (not writable and command not in ["load_save", "resize_canvas"] and not presentation):
 		status_label.text = "Reconnect to an engine with orders enabled."
 		return
@@ -504,6 +519,12 @@ func _queue_action(command: String, arguments: Dictionary) -> void:
 				queued.arguments["x"] = arguments.x
 				queued.arguments["y"] = arguments.y
 				queued.arguments["client_timestamp"] = Time.get_ticks_msec()
+				return
+	if command == "ui_input" and arguments.get("kind") == "center":
+		for queued: Dictionary in queued_actions:
+			if queued.command == "ui_input" and queued.arguments.get("kind") == "center":
+				queued.arguments["x"] = arguments.x
+				queued.arguments["y"] = arguments.y
 				return
 	if command == "ui_input" and arguments.get("kind") == "pan":
 		# Keep the latest held direction, never build a backlog of camera movement.
@@ -582,6 +603,7 @@ func _accept_snapshot(data: Dictionary, origin: String) -> void:
 		status_label.text = "Snapshot rejected: " + error
 		return
 	world = next_world
+	want_counters = "get_map_counters" in runtime_capabilities and (tabs.current_tab == 1 or strategic_map.visible)
 	map_view.set_world(world)
 	workspace.set_world(world)
 	strategic_map.set_world(world)
@@ -663,3 +685,8 @@ func _open_snapshot(path: String) -> void:
 	poll_timer.stop()
 	tabs.current_tab = 1
 	_accept_snapshot(data, "Replay: " + path.get_file())
+
+func _exit_tree() -> void:
+	# Status sources are kept for diagnostics without adding another game toolbar.
+	for label: Label in [summary_label, source_label]:
+		if is_instance_valid(label) and label.get_parent() == null: label.free()

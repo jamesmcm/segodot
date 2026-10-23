@@ -20,10 +20,19 @@ namespace Segodot.Bridge
             {
                 var terrain = game.Data.LandscapeTypeObj[i];
                 string texture = terrain.PreHexTextureID >= 0 ? BitmapStore.GetFileName(terrain.PreHexTextureID) : terrain.PreHexTextureFileName;
+                var sprites = new List<string>();
+                for (int sprite = 0; sprite <= terrain.BasicSpriteCounter; sprite++)
+                    sprites.Add(Big(BitmapStore.GetFileName(terrain.BasicSpriteID[sprite])));
+                var overrides = new List<int>();
+                for (int n = 0; n <= terrain.OverridesCount; n++) overrides.Add(terrain.OverridesType[n]);
                 terrains.Add(GameAdapter.Obj("index", i, "name", terrain.Name, "use_texture", terrain.UsePreHexTexture,
                     "texture", Big(texture), "texture_key", (texture ?? "").Replace('\\', '/'),
                     "border_sheet", Big(terrain.SheetFileName),
-                    "use_border", terrain.UsePreHexBorderTexture, "transparent", terrain.Transparent));
+                    "use_border", terrain.UsePreHexBorderTexture, "transparent", terrain.Transparent, "sprites", sprites,
+                    "use_sheet", terrain.UseSheet, "interior", terrain.Interior, "z", terrain.OverridesZ,
+                    "pre_hex", Big(BitmapStore.GetFileName(terrain.PreHexPicID)), "regular_pre_hex", terrain.UsePreHexTextureAndRegularPreHex,
+                    "border_type", terrain.PreHexBorder, "border_own_z", terrain.usePreHexBorderOwnZ,
+                    "overrides", overrides, "extra_exterior", terrain.ExtraExterior, "extra_same", terrain.ExtraExteriorSame));
             }
             var effects = new List<object>();
             int list = game.Data.RuleVar[451] > 0 ? game.HandyFunctionsObj.GetStringListByID((int)Math.Round(game.Data.RuleVar[451])) : -1;
@@ -42,11 +51,33 @@ namespace Segodot.Bridge
                         "to", new[] { Conversion.Val(data.Data[row, 5]), Conversion.Val(data.Data[row, 6]), Conversion.Val(data.Data[row, 7]) }));
                 }
             }
+            var roads = new List<object>();
+            for (int i = 0; i <= game.Data.RoadTypeCounter; i++)
+            {
+                var road = game.Data.RoadTypeObj[i];
+                roads.Add(GameAdapter.Obj("index", i, "category", road.Category,
+                    "sheet", road.UseSheet ? Big(BitmapStore.GetFileName(road.SheetSpriteID)) : ""));
+            }
+            var rivers = new List<object>();
+            for (int i = 0; i <= game.Data.RiverTypeCounter; i++)
+            {
+                var river = game.Data.RiverTypeObj[i];
+                rivers.Add(GameAdapter.Obj("index", i,
+                    "sheet", river.UseSheet ? Big(BitmapStore.GetFileName(river.SheetSpriteID)) : ""));
+            }
+            var sheetCells = new List<object>();
+            for (int mask = 0; mask < 64; mask++)
+            {
+                int index = game.SPRITE64[mask & 1, (mask >> 1) & 1, (mask >> 2) & 1,
+                    (mask >> 3) & 1, (mask >> 4) & 1, (mask >> 5) & 1];
+                sheetCells.Add(new[] { game.SHEETX[index], game.SHEETY[index] });
+            }
             return GameAdapter.Obj("context", Workspace.Context(game), "graphics_revision", Workspace.GraphicsRevision,
-                "renderer", "godot-terrain-v1", "terrains", terrains, "effects", effects,
+                "renderer", "godot-terrain-v2", "terrains", terrains, "effects", effects,
+                "roads", roads, "rivers", rivers, "sheet_cells", sheetCells,
                 "texture_period", new[] { 848, 768 }, "texture_offset", new[] { 42, 48 },
                 "hex_size", new[] { 128, 96 }, "column_step", 106,
-                "limitations", new[] { "Terrain border sheets and original unit sprites are not ported yet; roads and counters use native overlays." });
+                "limitations", new[] { "Terrain transitions, height shading and original unit counters remain incomplete." });
         }
     }
 }

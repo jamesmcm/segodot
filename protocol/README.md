@@ -11,15 +11,16 @@ Hello returns protocol, exact game assembly version, capabilities, and actual `r
 | Command | Arguments | Result |
 | --- | --- | --- |
 | `get_world_summary` | none | Readiness, round, active regime, screen, map metadata; during loading, loading status |
-| `get_snapshot` | Optional `map` | Filtered map and current player's formations, context and graphics revision |
+| `get_snapshot` | Optional `map` | Filtered map, discovered regime colours, current player's formations and visible contact positions, context and graphics revision |
 | `get_hex_details` | `x`, `y`, optional `map` | One filtered hex and own formations |
-| `get_render_manifest` | none; idle human map required | Installed source terrain paths, planet color rules, texture tiling and hex geometry for Godot rendering; no Mono raster data |
+| `get_render_manifest` | none; idle human map required | Installed source terrain/road/river paths, terrain ordering/overrides, sprite mask-to-sheet lookup, planet color rules, texture tiling and hex geometry; no Mono raster data |
 | `get_live_reports` | Optional `epoch`, `after` sequence | Immutable completed battle summaries for the human observer; available during AI work; `epoch`, `latest`, `oldest`, `retained_limit` and ordered `reports` |
 | `get_audio_events` | Optional `after` sequence | Captured original `SoundMod` calls (`effect`, `music`, `stop_music`, `stop_effect`, `stop_all`) with relative asset path and volume; served on the socket thread |
 | `get_ui_events` | Optional `after` sequence | Actions requested by the SEGODOT tab in the original Preferences screen (`load_save`, `reflow`, `fullscreen`, `native_map`, `strategic_map`, `minimap`, `battle_reports`, `music`, `refresh`, `reconnect`, `snapshot`). Actions are consumed by the query so a restarted frontend cannot replay a toggle. |
 | `get_runtime_info` | none | Diagnostic backend, owned DLC flags, Vidcom count, fonts and terrain-cache hashes; relatively expensive, not an interactive polling command |
 | `get_ui_frame` | Optional `last_frame_id` | Frame metadata, dimensions, frame ID, context, screen, controls, systems, busy/writable flags. With `frame_path` configured, `shared: true` and no PNG; read pixels from the shared mailbox. Without it, the legacy base64 PNG is returned and omitted when the ID is unchanged. |
 | `get_map_tiles` | `context`, `map`, `hexes: [{x,y}, ...]` (1–32) | Original 128×96 hex graphics in an 8-column PNG atlas; `tiles` lists coordinates/rectangles |
+| `get_map_counters` | `context`, `graphics_revision`; idle human map | Own-unit counters prepared with original DrawUnitBig in a 16-column atlas of 80×80 cells; stale revisions are rejected. Godot reuses the atlas during camera movement. |
 | `get_systems` | none | Controller shortcut catalogue; entries are not assertions of end-to-end test coverage |
 | `get_dialog` | none | `active: false` or a native dialog descriptor |
 | `get_operation` | `operation_id` | Retained result/error, or `status: "unknown"` |
@@ -68,6 +69,7 @@ All commands below except `dialog_action` require a unique string `operation_id`
 - `click`: `x`, `y`, `button` (1 left, 2 right).
 - `drag`: click fields plus `to_x`, `to_y`; an atomic down/move/up gesture, replayed on release.
 - `move`: `x`, `y` for hover; isolated backends also synchronize their private X cursor for edge scrolling.
+- `center`: hex coordinates `x`, `y`; center the original map through its camera helper without changing selection or simulation state. Used by native minimap and strategic-map clicks.
 - `pan`: `dx`, `dy` (-1, 0 or 1). Directly drives the original map keyboard controller and composes one frame per request.
 - `zoom` (alias `wheel`): `delta` (-1 or 1), optional `x`, `y` anchor. Directly drives the original map zoom button path; the anchor keeps the cursor's hex centered.
 - `wheel`: legacy alias of `zoom`; `x`, `y` and `delta` are accepted.
@@ -76,13 +78,13 @@ All commands below except `dialog_action` require a unique string `operation_id`
 
 Supported system identifiers: `movement`, `battles`, `recruitment`, `construction`, `research`, `councils`, `decisions`, `leaders`, `diplomacy`, `espionage`. Shortcuts depend on original screen/selection state. Research opens the original tech tree; other research allocation flows remain accessible through original council screens. Espionage enters the original stratagem screen.
 
-Pointer/UI actions require a displayed `frame_id`. `pan`, `zoom`/`wheel`, and hover `move` are presentation input: they are validated against the live context and map rectangle instead of a frame ticket, and are permitted in read-only sessions. The last 128 frame tickets tolerate animation-only bitmap changes while requiring matching action revision, context, screen, control layout, map viewport, zoom, and selection. A changed target produces `stale_frame`. Wrong save/round/player or moved formations cause `stale_context`. The last 256 operation results/errors are retained per process; duplicate IDs with the same request return the prior result, and changed arguments produce `operation_conflict`. Request IDs are excluded from the fingerprint. Fingerprints currently preserve JSON member order. Never invent a new operation ID to blindly retry an uncertain order: inspect `get_operation` and the game first. Cache is in memory and does not survive restart.
+Pointer/UI actions require a displayed `frame_id`. `center`, `pan`, `zoom`/`wheel`, and hover `move` are presentation input: they are validated against the live context and map rectangle instead of a frame ticket, and are permitted in read-only sessions. The last 128 frame tickets tolerate animation-only bitmap changes while requiring matching action revision, context, screen, control layout, map viewport, zoom, and selection. A changed target produces `stale_frame`. Wrong save/round/player or moved formations cause `stale_context`. The last 256 operation results/errors are retained per process; duplicate IDs with the same request return the prior result, and changed arguments produce `operation_conflict`. Request IDs are excluded from the fingerprint. Fingerprints currently preserve JSON member order. Never invent a new operation ID to blindly retry an uncertain order: inspect `get_operation` and the game first. Cache is in memory and does not survive restart.
 
 Movement returns `moved` only if the formation's coordinates actually changed; `pending` means the original order remains active and may need further original UI interaction; `rejected` means no movement occurred. `applied` for generic UI input means handlers were invoked, not proof that a gameplay transaction completed. Inspect the resulting original screen/state.
 
 ## Native dialogs and scheduling
 
-Descriptors have `dialog_id`, `kind`, and `title`. Message/input dialogs contain `prompt`, `default`, and buttons; file dialogs contain `directory`, `filename`, `filter`, and `save`. Standard button IDs follow VB results: OK=1, Cancel=2, Abort=3, Retry=4, Ignore=5, Yes=6, No=7. Input/file answers use `text` with button 1. Generic forms contain control IDs/types; responses supply edited `values` plus the button ID (or `close`). Unknown/stale dialog IDs are rejected.
+Descriptors have `dialog_id`, `kind`, and `title`. Message/input dialogs contain `prompt`, `default`, and buttons; file dialogs contain `directory`, `filename`, `filter`, and `save`. Standard button IDs follow VB results: OK=1, Cancel=2, Abort=3, Retry=4, Ignore=5, Yes=6, No=7. Input/file answers use `text` with button 1. Choice dialogs contain `prompt`, `choices: [{id, text}]`, and Create/Cancel buttons; button 1 sends the selected choice ID in `text`. The blueprint picker validates that ID against the original available model-type list. Generic forms contain control IDs/types; responses supply edited `values` plus the button ID (or `close`). Unknown/stale dialog IDs are rejected.
 
 The original synchronous call remains suspended while the native dialog is open. Use a **second authenticated connection** to query/answer it; the first connection may still be waiting for the originating action. Nested dialog pumping runs only on the Windows UI thread. During a dialog, other orders are rejected; the last complete canvas remains available.
 
@@ -107,3 +109,7 @@ Errors include `unauthorized`, `protocol_mismatch`, `invalid_request`, `invalid_
 - Regime definitions currently cover the active player; other known owners in the secondary map use generic styling. Full-canvas graphics use the original display.
 
 Compatibility is checked by exact executable SHA-256 and assembly version. An update requires inspecting and validating its hooks; changing only the version check is insufficient.
+
+Snapshots optionally include `contacts: [{x, y, regime}]` for non-owned formations passing the
+original `CanWeSeeUnit` test. Contacts intentionally omit unit identity, strength and AP. Own
+formations remain in `units`; hex terrain and sprite indices use remembered values under fog.

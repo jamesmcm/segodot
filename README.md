@@ -2,7 +2,7 @@
 
 Godot frontend for the original Shadow Empire simulation. The default backend loads the game's assembly directly under Linux Mono, without launching the original executable, Wine, a game window, or an engine X server. Godot and the Mono host remain separate processes because they use different runtimes.
 
-The main Game view retains the original screen controllers and offscreen GDI compositor for gameplay compatibility. The experimental **Native map** renders source terrain textures with a Godot GPU shader, plus native roads, labels and counters. **Battle reports** is an independent Godot window with completed battle summaries that remain available during AI computation. This is not yet a complete native screen port or verified gameplay parity. See [NON_HYBRID.md](NON_HYBRID.md) and [PROGRESS.md](PROGRESS.md).
+The main Game view retains the original screen controllers and offscreen GDI compositor for gameplay compatibility. The experimental **Native map** renders source terrain textures with a Godot GPU shader, with native terrain transitions, source terrain/road/river sheets, labels and cached original formation counters. **Battle reports** is an independent Godot window with completed battle summaries that remain available during AI computation. This is not yet a complete native screen port or verified gameplay parity. See [NON_HYBRID.md](NON_HYBRID.md) and [PROGRESS.md](PROGRESS.md).
 
 ## Run
 
@@ -50,11 +50,12 @@ Use the original toolbar, sidebars, order buttons, shortcuts, left/right mouse m
 - The Godot window has no extra title/menu frame; the original game composition fills it. On ultrawide displays the original layout is reflowed to the window at native pixel size, so toolbars keep their size and the map gains the extra width. Ctrl-wheel still zooms the presented canvas; middle drag pans it.
 - **WASD pans** the original map continuously. The **mouse wheel zooms** around the cursor; **+ / -** (and the keypad equivalents) zoom around the map center. Ordinary wheel input is the original map zoom, not a frontend scaling shortcut.
 - The game's own **Preferences** screen has a **SEGODOT** tab: load save, reflow to window, full screen, native map, strategic map, minimap toggle, battle reports, music toggle, refresh, reconnect and snapshot. The same actions are also driven by the authenticated bridge, so no parallel frontend menu is required.
-- **Native map** opens continuous GPU zoom and hex inspection, using original source terrain PNGs uploaded directly to a Godot texture array. The shader handles world-space tiling, planet color effects and fog; it does not call Mono DrawHex. It is a secondary experimental view; use the main view for complete original workflows.
-- **Strategic map** is a floating Godot window opened from the SEGODOT tab. Drag its title bar to move it, drag the lower-right grip to resize, wheel to zoom, and right/middle-drag to pan.
-- **Minimap** is a persistent lower-right overlay over the original composition (Ctrl+M toggles it).
+- **Native map** opens continuous GPU zoom and hex inspection, using original source terrain PNGs uploaded directly to a Godot texture array. Godot handles world-space tiling, planet color effects, fog, alpha-mask terrain transitions and source sprite sheets. Camera movement reuses retained world-space draw commands and shared textures; it does not call Mono DrawHex. Formation counters are prepared by the original renderer once per requested graphics revision, then uploaded as a GPU atlas. It is a secondary experimental view; use the main view for complete original workflows.
+- **Strategic map** is a floating Godot window opened from the SEGODOT tab. Drag its title bar to move it, drag the lower-right grip to resize, wheel to zoom, and right/middle-drag to pan. Clicking a hex also centers the main game camera. Snapshot refreshes preserve its camera.
+- **Minimap** is a larger lower-right native overview over the original composition (Ctrl+M toggles it). Click its upper-right expand button for a larger view. Click or left-drag to move the main map camera. It shows known terrain, ownership colours/borders, roads, rivers, settlements, own formations, detected contacts and the current viewport, including wrapped viewport rectangles.
 - **Battle reports** opens completed, fog-filtered battle summaries with troop counts scaled as in the original history panel. An independent connection reads immutable reports during AI work. Detailed combat-round replay is still pending.
 - Music and effects are captured from the original `SoundMod` calls in the Mono host and played by Godot from the installed `shadowsound` assets. The original Sound tab controls music/effects and volumes; IrrKlang is never initialized on Linux.
+- **New Blueprint** works from the “All” filter: click it, choose a model type in the native picker, then Create. A concrete model-type filter retains the direct original creation path.
 - Original text/confirmation prompts and file pickers become native Godot dialogs. Generic modal WinForms controls also have a translation path, but not every form type has been exercised.
 
 Canvas frames travel over a two-slot shared-memory mailbox: the bridge copies the original BGRA bitmap once and the Godot client uploads it with a reusable texture. Socket frame requests carry metadata only. Pan/zoom/hover are dispatched directly to the original controllers without a frame-ticket round trip, and unit selection refreshes only the overlays instead of rebuilding the map window.
@@ -74,7 +75,7 @@ env -u DISPLAY mono segodot-host.exe --self-test
 env -u DISPLAY mono segodot-host.exe --save /path/to/copy.se1 --hex 35,39
 ```
 
-The original GDI terrain fallback still has visible seams under Mono. The native terrain shader avoids that path, but terrain border sheets, forest/coast overlays, original counters and full native management screens are not yet ported. Keep the main Game view for workflows that need the original controllers. [NON_HYBRID.md](NON_HYBRID.md) records the architecture, verification and open risks.
+The original GDI terrain fallback still has visible seams under Mono. The native terrain shader avoids that path. Terrain transitions, forest/mountain/field sprites, roads and rivers now use installed source sheets; original own-unit counters are cached in a GPU atlas. Exact height shading, coast treatment, every terrain overlap rule, full strategic overlays and native management screens remain incomplete. Keep the main Game view for workflows that need the original controllers. [NON_HYBRID.md](NON_HYBRID.md) records the architecture, verification and open risks.
 
 ## Saves and session ownership
 

@@ -2,6 +2,7 @@ extends Control
 ## Floating strategic map. Reuses the continuous native map renderer; the frame is draggable by
 ## its header, resizable from the lower-right grip, and supports wheel zoom plus right-drag pan.
 signal closed
+signal camera_requested(coord: Vector2i)
 const HexMap = preload("res://scripts/hex_map.gd")
 const MIN_SIZE := Vector2(420, 300)
 var panel: PanelContainer
@@ -49,6 +50,7 @@ func _ready() -> void:
 	map_view.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	map_view.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	column.add_child(map_view)
+	map_view.hex_selected.connect(func(coord): camera_requested.emit(coord))
 	resize_grip = ColorRect.new()
 	resize_grip.color = Color("6f6a5c")
 	resize_grip.mouse_filter = Control.MOUSE_FILTER_STOP
@@ -76,12 +78,9 @@ func _panel_style() -> StyleBoxFlat:
 func set_world(value: RefCounted) -> void:
 	world = value
 	if value == null:
-		map_view.world = null
-		map_view.tiles.clear()
-		map_view.queue_redraw()
+		map_view.clear_world()
 		return
 	map_view.set_world(value)
-	if visible: map_view.frame_map()
 	if not manifest.is_empty(): map_view.accept_manifest(manifest, asset_dir)
 
 func accept_manifest(data: Dictionary, directory: String) -> String:
@@ -90,7 +89,6 @@ func accept_manifest(data: Dictionary, directory: String) -> String:
 	if world == null: return ""
 	var error: String = map_view.accept_manifest(data, directory)
 	if not error.is_empty(): return error
-	if visible: map_view.frame_map()
 	return ""
 
 func open() -> void:
