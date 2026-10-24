@@ -20,6 +20,7 @@ namespace Segodot.Bridge
         [ThreadStatic] internal static Coordinate? PointerHex;
         [ThreadStatic] internal static bool LayoutOnly;
         [ThreadStatic] internal static bool ComposeArt;
+        [ThreadStatic] internal static bool CaptureScene;
         internal static long LayoutPasses;
         private static ScreenClass preparedScreen;
         private static long preparedRevision = -1;
@@ -30,6 +31,7 @@ namespace Segodot.Bridge
         {
             internal readonly List<object> Values = new List<object>();
             internal int Limit = 4000;
+            internal bool Unsupported;
         }
         private sealed class GraphicOwner { internal Bitmap Bitmap; }
         private sealed class SourceAsset { internal string Path; }
@@ -49,6 +51,8 @@ namespace Segodot.Bridge
         }
         private static Dictionary<string, Target> targets = new Dictionary<string, Target>();
         private static string stateId = "", signature = "";
+        private static readonly string uiSession = Guid.NewGuid().ToString("N");
+        private static long uiSerial;
         private static object lastPanels = new List<object>();
         private static object lastHud = new Dictionary<string, object>();
         private static readonly Dictionary<string, FieldInfo> fields = new Dictionary<string, FieldInfo>();
@@ -70,7 +74,7 @@ namespace Segodot.Bridge
         internal static void TrackGraphics(Image image, Graphics result)
         {
             var bitmap = image as Bitmap;
-            if (!CaptureAssets || bitmap == null || result == null) return;
+            if (!Enabled || !CaptureAssets || bitmap == null || result == null) return;
             graphics.Remove(result); graphics.Add(result, new GraphicOwner { Bitmap = bitmap });
         }
         internal static void TrackAsset(Bitmap bitmap, string path)
@@ -134,13 +138,27 @@ namespace Segodot.Bridge
             if (!Enabled || !graphics.TryGetValue(graphic, out owner)) return;
             var commands = text.GetValue(owner.Bitmap, _ => new Texts());
             var output = commands.Values;
-            if (method == "Clear") { output.Clear(); return; }
+            if (method == "Clear")
+            {
+                output.Clear(); commands.Unsupported = false;
+                if (CaptureScene && args.Length > 0 && args[0] is Color && ((Color)args[0]).A > 0)
+                {
+                    var clear = (Color)args[0];
+                    output.Add(GameAdapter.Obj("shape", "rect", "x", 0, "y", 0, "width", owner.Bitmap.Width, "height", owner.Bitmap.Height,
+                        "fill", true, "color", new[] { clear.R / 255f, clear.G / 255f, clear.B / 255f, clear.A / 255f }));
+                }
+                return;
+            }
             string shape = method.EndsWith("Rectangle") ? "rect" : method.EndsWith("Ellipse") ? "ellipse" : method == "DrawLine" ? "line" : "";
-            if (shape.Length == 0 || output.Count >= commands.Limit || args.Length < 2) return;
+            if (shape.Length == 0 || output.Count >= commands.Limit || args.Length < 2)
+            {
+                if (method != "DrawImage" && method != "DrawImageUnscaled") UnsupportedSceneDraw(graphic);
+                return;
+            }
             Color color; float lineWidth = 1;
             if (args[0] is SolidBrush) color = ((SolidBrush)args[0]).Color;
             else if (args[0] is Pen) { color = ((Pen)args[0]).Color; lineWidth = ((Pen)args[0]).Width; }
-            else return;
+            else { UnsupportedSceneDraw(graphic); return; }
             RectangleF rect;
             if (args[1] is Rectangle) rect = (Rectangle)args[1];
             else if (args[1] is RectangleF) rect = (RectangleF)args[1];
@@ -192,7 +210,8 @@ namespace Segodot.Bridge
                         catch { }
                     list.Add(GameAdapter.Obj("text", value, "x", x, "y", y,
                         "width", measured,
-                        "font_size", fontSize, "font_family", fontFamily, "bold", bold, "italic", italic,
+                        "font_size", fontSize, "font_px", fontFace == null ? fontSize * 96f / 72f : fontFace.SizeInPoints * 96f / 72f,
+                        "font_family", fontFamily, "bold", bold, "italic", italic,
                         "color", new[] { color.R / 255f, color.G / 255f, color.B / 255f, color.A / 255f }, "centered", method.Name.Contains("Center")));
                 }
             }
@@ -204,6 +223,29 @@ namespace Segodot.Bridge
             var bitmap = Field(instance, "OwnBitmap") as Bitmap;
             Texts values;
             if (bitmap != null && text.TryGetValue(bitmap, out values)) values.Values.Clear();
+        }
+        internal static void CloneCommands(Bitmap source, Bitmap target, object[] args)
+        {
+            if (!Enabled || (ComposeArt && !CaptureScene) || source == null || target == null) return;
+            RectangleF from = new RectangleF(0, 0, source.Width, source.Height);
+            if (args.Length > 0 && args[0] is Rectangle) from = (Rectangle)args[0];
+            else if (args.Length > 0 && args[0] is RectangleF) from = (RectangleF)args[0];
+            CopyText(source, target, from, new RectangleF(0, 0, target.Width, target.Height));
+        }
+        internal static void UnsupportedSceneDraw(Graphics graphic)
+        {
+            GraphicOwner owner;
+            if (CaptureScene && graphics.TryGetValue(graphic, out owner)) text.GetValue(owner.Bitmap, _ => new Texts()).Unsupported = true;
+        }
+        private static bool NativeSceneReady(ScreenClass screen)
+        {
+            if (!(screen is DynamicCinematicsScreenClass)) return false;
+            var bitmap = Field(screen, "fullBmp") as Bitmap;
+            var background = Field(screen, "OwnBackground") as Bitmap;
+            Texts commands; SourceAsset source;
+            if (background != null && text.TryGetValue(background, out commands) && commands.Unsupported) return false;
+            return bitmap != null && ((assets.TryGetValue(bitmap, out source) && source.Path.Length > 0)
+                || (text.TryGetValue(bitmap, out commands) && commands.Values.Count > 0 && !commands.Unsupported));
         }
         private static object TextFor(Bitmap bitmap)
         {
@@ -256,13 +298,32 @@ namespace Segodot.Bridge
                     return;
                 }
             }
+            if (!hasCommands && CaptureScene) commands.Unsupported = true;
             if (!text.TryGetValue(source, out values)) return;
+            if (values.Unsupported) commands.Unsupported = true;
             commands.Limit = Math.Max(commands.Limit, values.Limit);
             foreach (Dictionary<string, object> item in values.Values.ToArray())
             {
                 float x = Convert.ToSingle(item["x"]), y = Convert.ToSingle(item["y"]);
-                if (!from.Contains(x, y) || output.Count >= commands.Limit) continue;
+                if (output.Count >= commands.Limit) { commands.Unsupported = true; continue; }
                 var copy = new Dictionary<string, object>(item);
+                if ((item.ContainsKey("image_path") || (item.ContainsKey("shape") && Convert.ToString(item["shape"]) == "rect")) && item.ContainsKey("width") && item.ContainsKey("height"))
+                {
+                    float width = Convert.ToSingle(item["width"]), height = Convert.ToSingle(item["height"]);
+                    var clipped = RectangleF.Intersect(from, new RectangleF(x, y, width, height));
+                    if (clipped.Width <= 0 || clipped.Height <= 0) continue;
+                    var region = item.ContainsKey("source_rect") ? item["source_rect"] as System.Array : null;
+                    if (region != null && width > 0 && height > 0)
+                    {
+                        float rx = Convert.ToSingle(region.GetValue(0)), ry = Convert.ToSingle(region.GetValue(1));
+                        float rw = Convert.ToSingle(region.GetValue(2)), rh = Convert.ToSingle(region.GetValue(3));
+                        copy["source_rect"] = new[] { rx + (clipped.X - x) * rw / width,
+                            ry + (clipped.Y - y) * rh / height, clipped.Width * rw / width, clipped.Height * rh / height };
+                    }
+                    x = clipped.X; y = clipped.Y;
+                    copy["width"] = clipped.Width; copy["height"] = clipped.Height;
+                }
+                else if (!from.Contains(x, y)) continue;
                 copy["x"] = to.X + (x - from.X) * to.Width / from.Width;
                 copy["y"] = to.Y + (y - from.Y) * to.Height / from.Height;
                 if (copy.ContainsKey("width"))
@@ -327,7 +388,7 @@ namespace Segodot.Bridge
             }
             else if (args.Length > 1 && args[1] is Point) to.Location = (Point)args[1];
             else if (args.Length > 1 && args[1] is PointF) to.Location = (PointF)args[1];
-            else return;
+            else { UnsupportedSceneDraw(graphic); return; }
             if (args.Length > 2 && args[2] is Rectangle) from = (Rectangle)args[2];
             else if (args.Length > 2 && args[2] is RectangleF) from = (RectangleF)args[2];
             else if (args.Length >= 7 && args[1] is Rectangle)
@@ -416,6 +477,36 @@ namespace Segodot.Bridge
                 if (coordinate.onmap) output.Add(new[] { coordinate.x, coordinate.y });
             }
         }
+        private static string movementKey = "";
+        private static object movementField;
+        private static object MovementField(GameClass game)
+        {
+            var edit = game.EditObj;
+            // Ordinary single-unit movement uses a stable predecessor field computed by
+            // MakeMovePrediction. Special/group orders keep the original hover controller.
+            if (edit.OrderType != 1 || edit.tempGroupMoveCounter >= 0 || edit.udsUnitOrderMode == 36) return null;
+            string key = Workspace.GraphicsRevision + ":" + edit.OrderType + ":" + edit.OrderUnit + ":" + edit.UnitSelected;
+            if (movementKey == key) return movementField;
+            var map = game.Data.MapObj[edit.MapSelected];
+            var cells = new List<object>();
+            for (int y = 0; y <= map.MapHeight; y++)
+                for (int x = 0; x <= map.MapWidth; x++)
+                {
+                    int cost = edit.TempValue[0].Value[x, y];
+                    if (cost < 0 || cost >= 9999) continue;
+                    var from = edit.TempCameFrom[0].Value[x, y];
+                    bool restricted = edit.OrderUnit >= 0 && game.Data.RuleVar[983] > 0
+                        && !game.HandyFunctionsObj.CheckIfInCorrectFrontzone(edit.OrderUnit, x, y);
+                    if (edit.TempValueSpecial != null && edit.TempValueSpecial.Length > 0 && edit.TempValueSpecial[0] != null
+                        && edit.TempValueSpecial[0].Value[x, y] == 2) restricted = true;
+                    var hex = map.HexObj[x, y];
+                    int shade = restricted ? 2 : edit.RegimeColoring && hex.Regime != game.Data.Turn ? 1 : 0;
+                    if (game.Data.LandscapeTypeObj[hex.LandscapeType].IsSea) shade = -1;
+                    cells.Add(new[] { x, y, cost, from.onmap ? from.x : -1, from.onmap ? from.y : -1, shade });
+                }
+            movementKey = key;
+            return movementField = GameAdapter.Obj("id", key, "cells", cells);
+        }
         internal static object Get(GameClass game, Form1 form)
         {
             CleanCache();
@@ -432,9 +523,11 @@ namespace Segodot.Bridge
                     var background = Field(form.Screeny, "OwnBackground") as Bitmap;
                     Texts old;
                     if (background != null && text.TryGetValue(background, out old)) old.Values.Clear();
+                    bool captureScene = CaptureScene;
+                    CaptureScene = form.Screeny is DynamicCinematicsScreenClass;
                     LayoutOnly = true;
                     try { form.Screeny.Paint(); LayoutPasses++; }
-                    finally { LayoutOnly = false; }
+                    finally { LayoutOnly = false; CaptureScene = captureScene; }
                     preparedScreen = form.Screeny; preparedRevision = Workspace.CanvasRevision;
                 }
                 var panels = new List<object>();
@@ -604,6 +697,7 @@ namespace Segodot.Bridge
                 {
                     nextTargets["screen:continue"] = new Target { Slot = -1, X = 1, Y = game.ScreenHeight - 40, Width = 100, Height = 30 };
                     screenControls.Add(GameAdapter.Obj("id", "screen:continue", "type", "button", "label", "Continue", "enabled", true,
+                        "source", "screen_hit",
                         "rect", new[] { 1, game.ScreenHeight - 40, 100, 30 }));
                 }
                 if (screenControls.Count > 0 || screen is DynamicCinematicsScreenClass || screen is CinematicsScreenClass)
@@ -625,11 +719,14 @@ namespace Segodot.Bridge
                         "logistics", GameAdapter.LogisticsMode(game), "logistics_range", edit.ShowLISRange));
             }
             return GameAdapter.Obj("native", Enabled, "state_id", stateId, "context", Workspace.Context(game),
+                "ui_session", uiSession, "ui_serial", ++uiSerial,
+                "native_cinematic", Enabled && NativeSceneReady(form.Screeny),
                 "graphics_revision", Workspace.GraphicsRevision, "busy", busy, "writable", Workspace.AllowWrite && !busy,
                 "ready", GameAdapter.Ready(game, form), "screen", form.Screeny == null ? "" : form.Screeny.GetType().Name,
                 "canvas", new[] { game.ScreenWidth, game.ScreenHeight },
                 "music", game.EditObj.IntroSoundOn, "audio", Workspace.AudioState(game),
                 "order_type", game.EditObj.OrderType, "order_target_button", game.EditObj.useLeftRightClickMode && game.Data.RuleVar[701] > 0 ? 2 : 1,
+                "movement_field", !busy && GameAdapter.Ready(game, form) ? MovementField(game) : null,
                 "hud", lastHud, "panels", lastPanels,
                 "rendering", GameAdapter.Obj("screen_compositions_skipped", SkippedCompositions, "map_paints_skipped", MapPaintsSkipped,
                     "hex_rasters_skipped", HexRastersSkipped, "graphics_draws_skipped", GraphicsDrawsSkipped, "controller_layout_passes", LayoutPasses, "frame_stream", false));
@@ -725,6 +822,23 @@ namespace Segodot.Bridge
             }
             else if (kind != "click" && kind != "cell") throw new BridgeError("invalid_argument", "Unsupported native action.");
             Workspace.Click(form, xPoint, yPoint, GameAdapter.Argument(request, "button", 1));
+        }
+
+        internal static bool PresentationAction(Dictionary<string, object> request)
+        {
+            string kind = Workspace.Text(request, "kind");
+            if (kind != "click" && kind != "select") return false;
+            Target target;
+            if (!request.ContainsKey("target") || !targets.TryGetValue(Convert.ToString(request["target"]), out target) || target.Window == null) return false;
+            string window = target.Window.GetType().Name;
+            // Only the known navigation hit regions; end turn/decision buttons are parts
+            // and continue to invalidate the world through the normal mutation path.
+            if (target.Part == null && (window == "ResourceWindowClass2" || window == "LeftSideBar"
+                || window == "RightSideBar" || window == "UdsOrderWindowClass")) return true;
+            if (window == "TabManagementWindowClass2" && target.List != null) return true;
+            string description = target.Part == null ? "" : target.Part.Descript ?? "";
+            return window == "RightSideBar" && description.StartsWith("Show ", StringComparison.Ordinal)
+                && (description.Contains("Logistical Points") || description.Contains("Bottlenecks"));
         }
     }
 }

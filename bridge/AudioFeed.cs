@@ -17,6 +17,7 @@ namespace Segodot.Bridge
         private static readonly object gate = new object();
         private static readonly List<Dictionary<string, object>> events = new List<Dictionary<string, object>>();
         private static long sequence;
+        private static string epoch = Guid.NewGuid().ToString("N");
         internal static bool Enabled = true;
 
         internal static void Install(Harmony harmony)
@@ -108,7 +109,8 @@ namespace Segodot.Bridge
                     { "kind", kind },
                     { "path", path ?? "" },
                     { "loop", loop },
-                    { "volume", Math.Round(volume, 3) }
+                    { "volume", Math.Round(volume, 3) },
+                    { "emitted_at_ms", DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() }
                 });
                 while (events.Count > Limit) events.RemoveAt(0);
             }
@@ -149,7 +151,7 @@ namespace Segodot.Bridge
 
         internal static void Reset()
         {
-            lock (gate) { events.Clear(); sequence = 0; }
+            lock (gate) { events.Clear(); sequence = 0; epoch = Guid.NewGuid().ToString("N"); }
         }
 
         // Called from the socket thread, outside the simulation dispatcher.
@@ -161,8 +163,11 @@ namespace Segodot.Bridge
                 Int64.TryParse(Convert.ToString(value), out after);
             var selected = new List<object>();
             long latest = 0;
+            string currentEpoch;
             lock (gate)
             {
+                currentEpoch = epoch;
+                if (request.ContainsKey("epoch") && Convert.ToString(request["epoch"]) != epoch) after = 0;
                 latest = sequence;
                 foreach (var item in events)
                 {
@@ -172,7 +177,7 @@ namespace Segodot.Bridge
                 }
             }
             if (selected.Count > 256) selected.RemoveRange(0, selected.Count - 256);
-            return GameAdapter.Obj("events", selected, "latest", latest);
+            return GameAdapter.Obj("events", selected, "latest", latest, "epoch", currentEpoch);
         }
     }
 }

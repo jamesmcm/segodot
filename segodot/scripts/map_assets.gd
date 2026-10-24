@@ -46,19 +46,29 @@ func draw_unit(canvas: CanvasItem, unit: Dictionary, center: Vector2, world: Ref
 
 func accept_counters(data: Dictionary) -> String:
 	var png := str(data.get("png", ""))
-	if png.is_empty(): return "Cannot decode empty formation graphics."
-	# All three views share the same GPU upload. Identical counters also survive
-	# selection-only revisions without decoding/uploading the PNG again.
-	var key := png.sha256_text()
+	var raw_path := str(data.get("rgba_path", ""))
+	if png.is_empty() and raw_path.is_empty(): return "Cannot decode empty formation graphics."
+	# All three views share one decode and GPU upload, including the local raw transport.
+	var key := str(data.get("asset_id", "")) if not raw_path.is_empty() else png.sha256_text()
 	var texture: Texture2D = counter_atlases.get(key)
 	if texture == null:
-		var image := Image.new()
-		var error := image.load_png_from_buffer(Marshalls.base64_to_raw(png))
-		if error != OK: return "Cannot decode formation graphics: " + error_string(error)
+		var image: Image
+		if not raw_path.is_empty():
+			if resolver == null or not raw_path.begins_with("segodot-cache/counters-") or not raw_path.ends_with(".rgba"): return "Invalid counter graphics path."
+			var width := int(data.get("width", 0))
+			var height := int(data.get("height", 0))
+			var bytes := FileAccess.get_file_as_bytes(resolver._resolve(raw_path))
+			if width < 1 or height < 1 or width > 4096 or height > 16384 or bytes.size() != width * height * 4: return "Invalid counter graphics size."
+			image = Image.create_from_data(width, height, false, Image.FORMAT_RGBA8, bytes)
+		else:
+			image = Image.new()
+			var error := image.load_png_from_buffer(Marshalls.base64_to_raw(png))
+			if error != OK: return "Cannot decode formation graphics: " + error_string(error)
 		image.generate_mipmaps()
 		texture = ImageTexture.create_from_image(image)
 		if counter_atlases.size() >= 2: counter_atlases.erase(counter_atlases.keys()[0])
 		counter_atlases[key] = texture
+
 	var next: Dictionary = {}
 	for counter: Dictionary in data.get("counters", []):
 		var rect: Array = counter.rect
@@ -69,6 +79,9 @@ func accept_counters(data: Dictionary) -> String:
 
 var sheet_cells: Array = []
 var resolver: Control
+var arrow_sheet: Texture2D
+var arrow_cells: Array = []
+var movement_shades: Array[Texture2D] = []
 
 func texture_for(relative: String) -> Texture2D:
 	if resolver == null or relative.is_empty() or relative.to_lower().ends_with("/trans.bmp"): return null
@@ -84,6 +97,10 @@ func texture_for(relative: String) -> Texture2D:
 
 func configure(manifest: Dictionary, renderer: Control) -> void:
 	resolver = renderer
+	arrow_sheet = texture_for(str(manifest.get("arrow_sheet", "")))
+	arrow_cells = manifest.get("arrow_cells", [])
+	movement_shades.clear()
+	for path: String in manifest.get("movement_shades", []): movement_shades.append(texture_for(path))
 	terrains.clear()
 	transition_materials.clear()
 	edges.clear()

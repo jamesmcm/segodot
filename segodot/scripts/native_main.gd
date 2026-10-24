@@ -73,6 +73,8 @@ var next_resize_check := 0
 var resize_deadline := 0
 var busy_active := false
 var next_connect := 0
+var ui_session := ""
+var ui_serial := -1
 
 func _ready() -> void:
 	get_viewport().content_scale_mode = Window.CONTENT_SCALE_MODE_DISABLED
@@ -137,6 +139,7 @@ func _build_ui() -> void:
 	hud.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	hud.action.connect(_action)
 	hud.pointer_blocked.connect(_clear_hover)
+	map_view.path_changed.connect(hud.set_path_cost)
 	cinematic = TextureRect.new()
 	cinematic.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	cinematic.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
@@ -209,7 +212,7 @@ func _authenticated(_info: Dictionary) -> void:
 
 func _process(_delta: float) -> void:
 	var now := Time.get_ticks_msec()
-	if input_bridge != null and input_bridge.is_authenticated and input_bridge.pending.is_empty() and bridge.pending.is_empty():
+	if input_bridge != null and input_bridge.is_authenticated and input_bridge.pending.is_empty():
 		if not actions.is_empty():
 			var action: Dictionary = actions.pop_front()
 			if action.get("command", "native_action") == "native_action":
@@ -218,6 +221,9 @@ func _process(_delta: float) -> void:
 			action.erase("_display_screen")
 			var command: String = action.get("command", "native_action")
 			action.erase("command")
+			if command == "native_action":
+				action["audio_after"] = audio_manager.last_sequence
+				action["audio_epoch"] = audio_manager.event_epoch
 			input_bridge.request(command, action)
 		elif hover_pending:
 			hover_pending = false
@@ -239,9 +245,9 @@ func _process(_delta: float) -> void:
 			bridge.request("get_snapshot")
 		elif want_counters and world != null and ui.get("ready", false) and not ui.get("busy", false):
 			want_counters = false
-			bridge.request("get_map_counters", {"context": world.data.context, "graphics_revision": world.data.graphics_revision})
+			bridge.request("get_map_counters", {"context": world.data.context, "graphics_revision": world.data.graphics_revision, "raw_rgba": true})
 		elif now >= next_ui:
-			next_ui = now + (140 if order_active or ui.get("busy", false) else 800)
+			next_ui = now + _ui_interval()
 			bridge.request("get_native_ui")
 	if dialog_bridge != null and dialog_bridge.is_authenticated and dialog_bridge.pending.is_empty():
 		if not dialog_answer.is_empty():
@@ -251,8 +257,8 @@ func _process(_delta: float) -> void:
 			next_dialog = now + 100
 			dialog_bridge.request("get_dialog")
 	if audio_bridge != null and audio_bridge.is_authenticated and audio_bridge.pending.is_empty() and now >= next_audio:
-		next_audio = now + 50
-		audio_bridge.request("get_audio_events", {"after": audio_manager.last_sequence})
+		next_audio = now + 16
+		audio_bridge.request("get_audio_events", {"after": audio_manager.last_sequence, "epoch": audio_manager.event_epoch})
 	if report_bridge != null and report_bridge.is_authenticated and report_bridge.pending.is_empty() and now >= next_report:
 		next_report = now + 500
 		report_bridge.request("get_live_reports", {"after": report_panel.latest, "epoch": report_panel.epoch})
@@ -261,7 +267,7 @@ func _process(_delta: float) -> void:
 		ui_bridge.request("get_ui_events", {"after": ui_cursor})
 	if frame_bridge != null and frame_bridge.is_authenticated and frame_bridge.pending.is_empty() and now >= next_frame and _has_cinematic_screen():
 		next_frame = now + (100 if bool(ui.get("busy", false)) else 140)
-		frame_bridge.request("get_cinematic_frame", {"last_frame_id": cinematic_frame_id})
+		frame_bridge.request("get_cinematic_frame", {"last_frame_id": cinematic_frame_id, "raw_rgba": true})
 	if world != null and minimap.visible:
 		minimap.map.native_view_rect = Rect2(-map_view.pan / map_view.zoom, map_view.size / map_view.zoom)
 		minimap.map.marker_layer.queue_redraw()
@@ -272,19 +278,25 @@ func _process(_delta: float) -> void:
 		_maybe_resize()
 
 func _has_cinematic_screen() -> bool:
-	return str(ui.get("screen", "")) in ["DynamicCinematicsScreenClass", "CinematicsScreenClass", "HistoryScreenClass2", "GameLoopScreenClass2"]
+	return not bool(ui.get("native_cinematic", false)) and str(ui.get("screen", "")) in ["DynamicCinematicsScreenClass", "CinematicsScreenClass", "HistoryScreenClass2", "GameLoopScreenClass2"]
 
 func _accept_cinematic(data: Dictionary) -> void:
-	if str(data.get("screen", "")) != str(ui.get("screen", "")) or data.get("context", "") != ui.get("context", ""): return
+	if bool(ui.get("native_cinematic", false)) or str(data.get("screen", "")) != str(ui.get("screen", "")) or data.get("context", "") != ui.get("context", ""): return
 	if bool(data.get("unchanged", false)): return
-	var png := str(data.get("png", ""))
-	if png.is_empty():
-		cinematic.visible = false
-		return
-	var image := Image.new()
-	if image.load_png_from_buffer(Marshalls.base64_to_raw(png)) != OK:
-		return
-	var texture := ImageTexture.create_from_image(image)
+	var frame_image: Image
+	var raw_path := str(data.get("rgba_path", ""))
+	if raw_path.begins_with("segodot-cache/cinematic-") and raw_path.ends_with(".rgba") and not raw_path.contains(".."):
+		var width := int(data.get("width", 0))
+		var height := int(data.get("height", 0))
+		var bytes := FileAccess.get_file_as_bytes(str(bridge.config.get("asset_dir", "")).path_join(raw_path))
+		if width < 1 or height < 1 or width > 3840 or height > 2160 or bytes.size() != width * height * 4: return
+		frame_image = Image.create_from_data(width, height, false, Image.FORMAT_RGBA8, bytes)
+	else:
+		var png := str(data.get("png", ""))
+		if png.is_empty(): return
+		frame_image = Image.new()
+		if frame_image.load_png_from_buffer(Marshalls.base64_to_raw(png)) != OK: return
+	var texture := ImageTexture.create_from_image(frame_image)
 	cinematic_frame_id = str(data.get("frame_id", ""))
 	cinematic.texture = texture
 	cinematic.visible = true
@@ -299,8 +311,9 @@ func _response(command: String, data: Dictionary) -> void:
 	match command:
 		"get_native_ui": _accept_ui(data)
 		"native_action":
+			if data.get("audio_events") is Dictionary: audio_manager.accept_events(data.audio_events)
 			if data.get("ui") is Dictionary: _accept_ui(data.ui)
-			next_ui = 0
+			next_ui = Time.get_ticks_msec() + _ui_interval()
 		"get_snapshot": _accept_world(data)
 		"get_map_counters":
 			var counter_error: String = map_view.accept_counters(data)
@@ -320,8 +333,9 @@ func _response(command: String, data: Dictionary) -> void:
 			if not ui.is_empty(): hud.set_state(ui, ui.get("panels", []))
 			if not error.is_empty(): _error(error)
 		"hover_hex":
-			hover_pending = false
-			if world != null: map_view.set_path(data)
+			# A newer position may have arrived while this request was in flight.
+			hover_pending = hover_wanted != hover_sent
+			if world != null and map_view.movement_id.is_empty(): map_view.set_path(data)
 		"select_unit": want_world = true; next_ui = 0
 		"load_save":
 			world = null
@@ -332,7 +346,16 @@ func _response(command: String, data: Dictionary) -> void:
 			manifest_context = ""
 			next_ui = 0
 
+func _ui_interval() -> int:
+	return 140 if ui.get("busy", false) or (order_active and map_view.movement_id.is_empty()) else 800
+
 func _accept_ui(data: Dictionary) -> void:
+	var session := str(data.get("ui_session", ""))
+	var serial := int(data.get("ui_serial", -1))
+	if not session.is_empty():
+		if session == ui_session and serial < ui_serial: return
+		ui_session = session
+		ui_serial = serial
 	ui = data
 	var audio: Dictionary = data.get("audio", {})
 	if audio.is_empty():
@@ -346,7 +369,7 @@ func _accept_ui(data: Dictionary) -> void:
 		cinematic.visible = false
 		cinematic_frame_id = ""
 		if not hud.visible: hud.visible = true
-		if world != null and not map_view.visible: map_view.visible = true
+		if world != null: map_view.visible = not bool(data.get("native_cinematic", false))
 	else:
 		map_view.visible = false
 	var hud_data: Dictionary = data.get("hud", {})
@@ -366,6 +389,7 @@ func _accept_ui(data: Dictionary) -> void:
 		busy_active = false
 		if toast.visible: toast.visible = false
 	order_active = int(data.get("order_type", 0)) > 0
+	map_view.set_movement_field(data.get("movement_field"))
 	if not order_active:
 		if map_view.path_points.size() > 0: map_view.clear_path()
 		_clear_hover()
@@ -404,15 +428,23 @@ func _layout_hud_insets(panels: Array) -> void:
 		minimap.layout()
 
 func _accept_world(data: Dictionary) -> void:
+	# Input and presentation run concurrently. A snapshot queued before an order
+	# must not overwrite the newer selection or moved formation in its action UI.
+	if not ui.is_empty() and ui.get("ready", false) and (data.get("context", "") != ui.get("context", "") or data.get("graphics_revision", "") != ui.get("graphics_revision", "")):
+		want_world = false
+		next_ui = 0
+		return
 	var next := World.new()
 	var error: String = next.load_snapshot(data)
 	if not error.is_empty(): _error(error); return
 	var first: bool = world == null or str(world.data.context).get_slice(":", 0) != str(data.get("context", "")).get_slice(":", 0) or world.data.map != data.get("map", {})
+	var refresh_counters: bool = first or str(data.get("graphics_revision", "")) != last_snapshot_revision or map_view.assets.counters.is_empty()
 	world = next
 	last_snapshot_revision = str(data.get("graphics_revision", ""))
 	map_view.visible = true
 	map_view.set_world(world)
-	want_counters = true
+	if not ui.is_empty(): map_view.selected_unit = int(ui.get("hud", {}).get("selected_unit", -1))
+	want_counters = refresh_counters
 	minimap.set_world(world)
 	strategic_map.set_world(world)
 	if manifest_context != str(data.get("context", "")):
@@ -439,6 +471,7 @@ func _accept_world(data: Dictionary) -> void:
 func _hex_clicked(coord: Vector2i, button: int) -> void:
 	selected = coord
 	_clear_hover()
+	map_view.set_movement_field(null)
 	_action({"kind": "hex", "x": coord.x, "y": coord.y, "button": button})
 
 func _map_hovered(coord: Vector2i) -> void:
@@ -446,10 +479,14 @@ func _map_hovered(coord: Vector2i) -> void:
 		return
 	if coord == hover_wanted: return
 	hover_wanted = coord
+	if map_view.preview_movement(coord):
+		hover_pending = false
+		return
 	hover_pending = true
 
 func _clear_hover() -> void:
 	hover_wanted = Vector2i(-1, -1)
+	map_view.clear_path()
 	if hover_sent == Vector2i(-1, -1): return
 	hover_pending = true
 	if map_view != null: map_view.set_hover(Vector2i(-1, -1))

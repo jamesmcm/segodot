@@ -122,7 +122,7 @@ internal static class HostShell
                     Workspace.LastDispatchMs = (Stopwatch.GetTimestamp() - started) * 1000.0 / Stopwatch.Frequency;
                     string kind = pending.Request.ContainsKey("kind") ? Workspace.Text(pending.Request, "kind") : "";
                     bool presentation = command == "ui_input" && (kind == "pan" || kind == "zoom" || kind == "move" || kind == "wheel" || kind == "center");
-                    if ((presentation || command == "get_world_summary" || command == "get_ui_frame") && result is Dictionary<string, object>)
+                    if ((presentation || command.StartsWith("get_") || command == "hover_hex") && result is Dictionary<string, object>)
                     {
                         var measured = new Dictionary<string, object>((Dictionary<string, object>)result);
                         measured["queue_ms"] = Workspace.LastQueueMs; measured["server_ms"] = Workspace.LastDispatchMs;

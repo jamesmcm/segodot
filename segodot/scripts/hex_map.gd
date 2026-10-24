@@ -3,6 +3,7 @@ signal hex_selected(coord: Vector2i)
 signal hex_activated(coord: Vector2i)
 signal hex_clicked(coord: Vector2i, button: int)
 signal hex_hovered(coord: Vector2i)
+signal path_changed(cost: int)
 
 const RADIUS := 64.0
 const HEX_HEIGHT := 96.0
@@ -34,6 +35,8 @@ var logistics_max := 1
 var path_points: Array[Vector2i] = []
 var path_groups: Array = []
 var path_cost := -1
+var movement_id := ""
+var movement_cells: Dictionary = {}
 var hover_coord := INVALID
 var political := false
 var city_labels := false
@@ -452,6 +455,41 @@ func set_path(data: Dictionary) -> void:
 	else:
 		hover_coord = INVALID
 	marker_layer.queue_redraw()
+	path_changed.emit(path_cost)
+
+func set_movement_field(data: Variant) -> void:
+	if not data is Dictionary:
+		if movement_id.is_empty(): return
+		movement_id = ""
+		movement_cells.clear()
+		for child: Node2D in overlay_root.get_children(): child.queue_redraw()
+		return
+	if str(data.get("id", "")) == movement_id: return
+	movement_id = str(data.get("id", ""))
+	movement_cells.clear()
+	for cell: Array in data.get("cells", []):
+		if cell.size() >= 5:
+			movement_cells[Vector2i(int(cell[0]), int(cell[1]))] = [int(cell[2]), Vector2i(int(cell[3]), int(cell[4])), int(cell[5]) if cell.size() > 5 else 0]
+	for child: Node2D in overlay_root.get_children(): child.queue_redraw()
+
+func preview_movement(coord: Vector2i) -> bool:
+	if movement_id.is_empty(): return false
+	path_points.clear()
+	path_groups.clear()
+	path_cost = -1
+	hover_coord = coord
+	var cell: Array = movement_cells.get(coord, [])
+	if not cell.is_empty() and int(cell[0]) >= 0 and int(cell[0]) < 9999:
+		path_cost = int(cell[0])
+		var cursor := coord
+		var seen: Dictionary = {}
+		while movement_cells.has(cursor) and not seen.has(cursor):
+			seen[cursor] = true
+			path_points.append(cursor)
+			cursor = movement_cells[cursor][1]
+	marker_layer.queue_redraw()
+	path_changed.emit(path_cost)
+	return true
 
 func clear_path() -> void:
 	path_points.clear()
@@ -459,24 +497,44 @@ func clear_path() -> void:
 	path_cost = -1
 	hover_coord = INVALID
 	marker_layer.queue_redraw()
+	path_changed.emit(-1)
 
 func set_hover(coord: Vector2i) -> void:
 	hover_coord = coord
 	marker_layer.queue_redraw()
 
 func _draw_path() -> void:
-	_draw_path_line(path_points, Color(1.0, 0.86, 0.45, 0.92))
+	_draw_path_line(path_points, Color.WHITE)
 	for group: Array in path_groups:
-		_draw_path_line(group, Color(0.62, 0.9, 1.0, 0.85))
+		_draw_path_line(group, Color(1, 1, 1, 0.6))
+
+func _path_facing(here: Vector2i, adjacent: Vector2i) -> int:
+	for facing in range(6):
+		var candidate := neighbor(here, facing)
+		if wrap: candidate.x = posmod(candidate.x, world.width)
+		if candidate == adjacent: return facing
+	return -1
 
 func _draw_path_line(points: Array, gold: Color) -> void:
 	var count := points.size()
 	if count < 2: return
+	if assets.arrow_sheet != null and assets.arrow_cells.size() == 49:
+		for index in range(count):
+			var toward_destination := _path_facing(points[index], points[index - 1]) if index > 0 else -1
+			var toward_origin := _path_facing(points[index], points[index + 1]) if index + 1 < count else -1
+			var sprite := int(assets.arrow_cells[(toward_destination + 1) * 7 + toward_origin + 1]) - 1
+			if sprite < 0: continue
+			var source := Rect2((sprite % 6) * 128, (sprite / 6) * 96, 128, 96)
+			for offset: float in _offsets():
+				var at := (center_of(points[index]) - Vector2(64, 48)) * zoom + pan + Vector2(offset * zoom, 0)
+				marker_layer.draw_texture_rect_region(assets.arrow_sheet, Rect2(at, Vector2(128, 96) * zoom), source, gold)
+		return
 	for offset: float in _offsets():
 		var shift := Vector2(offset * zoom, 0)
 		for index in range(count - 1):
 			var here: Vector2 = center_of(points[index]) * zoom + pan + shift
 			var prior: Vector2 = center_of(points[index + 1]) * zoom + pan + shift
+			if wrap: prior.x = here.x + wrapf(prior.x - here.x, -map_period * zoom / 2.0, map_period * zoom / 2.0)
 			marker_layer.draw_line(prior, here, Color(0.15, 0.1, 0.03, 0.8), maxf(4.0, 6.0 * zoom), true)
 			marker_layer.draw_line(prior, here, gold, maxf(1.8, 2.6 * zoom), true)
 			var direction: Vector2 = (here - prior).normalized()

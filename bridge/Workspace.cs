@@ -166,7 +166,7 @@ namespace Segodot.Bridge
             }
             if (command == "get_systems") return O("systems", Systems(game, form));
             if (command == "hover_hex") return NativeHover(game, form, request);
-            if (command == "get_cinematic_frame") return CinematicFrame(game, form, request.ContainsKey("last_frame_id") ? Text(request, "last_frame_id") : "");
+            if (command == "get_cinematic_frame") return CinematicFrame(game, form, request.ContainsKey("last_frame_id") ? Text(request, "last_frame_id") : "", request.ContainsKey("raw_rgba") && Convert.ToBoolean(request["raw_rgba"]));
             if (command == "get_map_tiles") return Tiles(game, form, request);
             if (command == "get_map_counters") return Counters(game, form, request);
             if (command == "get_operation")
@@ -207,10 +207,22 @@ namespace Segodot.Bridge
                 {
                     if (GameAdapter.PresentationBusy(game) || form.Buisy || NativeDialogs.HasActive)
                         throw new BridgeError("busy", "The engine is busy.");
+                    // These original controllers only change selection/navigation. Keeping
+                    // the world revision avoids rebuilding every terrain chunk and counter
+                    // atlas on a key release, map selection, or entry into move mode.
+                    bool selection = kind == "hex" && game.EditObj.OrderType == 0 && I(request, "button", 1) == 1;
+                    bool navigationControl = NativeUi.PresentationAction(request);
+                    int key = kind == "key" ? I(request, "key", -1) : -1;
+                    bool navigation = kind == "key" && ((request.ContainsKey("pressed") && !Convert.ToBoolean(request["pressed"]))
+                        || key == 27 || key == 77 || key == 86 || key == 78 || key == 72 || key == 115);
                     NativeUi.Apply(game, form, request);
-                    Revision++;
+                    if (!selection && !navigation && !navigationControl && kind != "system") Revision++;
+                    presentationOnly = true; // Native revision was handled before producing the response.
                     response = O("status", "applied", "context", Context(game), "graphics_revision", GraphicsRevision,
                         "ui", NativeUi.Get(game, form));
+                    if (request.ContainsKey("audio_after"))
+                        ((Dictionary<string, object>)response)["audio_events"] = AudioFeed.Query(O("after", request["audio_after"],
+                            "epoch", request.ContainsKey("audio_epoch") ? request["audio_epoch"] : ""));
                 }
                 else if (command == "resize_canvas")
                 {
@@ -313,8 +325,10 @@ namespace Segodot.Bridge
         // The original cinematic/event/history screens contain video-style artwork that is not
         // expressible as UI draw commands. Compose that one screen with the original renderer and
         // return a frame image; ordinary map/UI presentation stays native.
-        private static string cinematicId = "", cinematicPng = "";
-        internal static object CinematicFrame(GameClass game, Form1 form, string lastId = "")
+        private static string cinematicId = "", cinematicPng = "", cinematicFile = "", cinematicKey = "";
+        private static byte[] cinematicPixels;
+        private static int cinematicWidth, cinematicHeight, cinematicSlot;
+        internal static object CinematicFrame(GameClass game, Form1 form, string lastId = "", bool raw = false)
         {
             if (form == null || form.Screeny == null) throw new BridgeError("not_ready", "No screen.");
             var screen = form.Screeny;
@@ -322,57 +336,99 @@ namespace Segodot.Bridge
                 || screen is HistoryScreenClass2 || screen is GameLoopScreenClass2;
             if (!supported) throw new BridgeError("not_ready", "The current screen has no cinematic frame.");
             bool wasEnabled = NativeUi.Enabled;
-            NativeUi.Enabled = false;
-            try
+            // Native host repaint requests increment CanvasRevision even when composition is
+            // suppressed. History/progress animation continues to paint on every request.
+            string key = Context(game) + ":" + screen.GetHashCode() + ":" + CanvasRevision + ":" + GraphicsRevision
+                + ":" + game.ScreenWidth + ":" + game.ScreenHeight;
+            bool reusable = wasEnabled && (screen is DynamicCinematicsScreenClass || screen is CinematicsScreenClass);
+            if (!reusable || key != cinematicKey)
             {
-                // Paint() returns the screen's own background bitmap; it must not be disposed.
-                var bitmap = screen.Paint();
-                if (bitmap == null || bitmap.Width < 1 || bitmap.Height < 1)
-                    throw new BridgeError("not_ready", "The cinematic screen has not painted.");
-                using (var copy = bitmap.Clone(new Rectangle(0, 0, bitmap.Width, bitmap.Height), PixelFormat.Format32bppArgb))
+                NativeUi.Enabled = false;
+                try
                 {
-                    // Hash raw pixels before PNG encoding. A static Vidcom page should not
-                    // encode, transfer, decode and upload a full frame on every poll.
-                    var bits = copy.LockBits(new Rectangle(0, 0, copy.Width, copy.Height), wasEnabled ? ImageLockMode.ReadWrite : ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
-                    string hash;
-                    try
+                    // Paint returns controller-owned memory; only the clone is ours.
+                    var bitmap = screen.Paint();
+                    if (bitmap == null) throw new BridgeError("not_ready", "The cinematic screen has not painted.");
+                    using (var copy = bitmap.Clone(new Rectangle(0, 0, bitmap.Width, bitmap.Height), PixelFormat.Format32bppArgb))
                     {
-                        var row = new byte[copy.Width * 4];
-                        using (var sha = SHA256.Create())
+                        var pixels = RgbaPixels(copy, true);
+                        string hash;
+                        using (var sha = SHA256.Create()) hash = Convert.ToBase64String(sha.ComputeHash(pixels));
+                        string id = Context(game) + ":" + screen.GetHashCode() + ":" + copy.Width + ":" + copy.Height + ":" + hash;
+                        if (id != cinematicId)
+                        {
+                            cinematicId = id; cinematicPixels = pixels; cinematicPng = ""; cinematicFile = "";
+                            cinematicWidth = copy.Width; cinematicHeight = copy.Height;
+                        }
+                        cinematicKey = key;
+                    }
+                }
+                finally { NativeUi.Enabled = wasEnabled; }
+            }
+            var result = O("screen", screen.GetType().Name, "width", cinematicWidth, "height", cinematicHeight,
+                "context", Context(game), "frame_id", cinematicId, "unchanged", cinematicId == lastId);
+            if (cinematicId == lastId) return result;
+            if (raw && wasEnabled)
+            {
+                if (cinematicFile.Length == 0)
+                {
+                    // Two alternating, atomically replaced local files bound disk usage and
+                    // avoid compression/base64/JSON work on the simulation thread.
+                    cinematicSlot = 1 - cinematicSlot;
+                    cinematicFile = "segodot-cache/cinematic-" + cinematicSlot + ".rgba";
+                    PublishPixels(cinematicFile, cinematicPixels);
+                }
+                result["rgba_path"] = cinematicFile;
+            }
+            else
+            {
+                if (cinematicPng.Length == 0)
+                {
+                    using (var copy = new Bitmap(cinematicWidth, cinematicHeight, PixelFormat.Format32bppArgb))
+                    {
+                        var bgra = (byte[])cinematicPixels.Clone();
+                        for (int i = 0; i < bgra.Length; i += 4)
+                        { byte red = bgra[i]; bgra[i] = bgra[i + 2]; bgra[i + 2] = red; }
+                        var bits = copy.LockBits(new Rectangle(0, 0, copy.Width, copy.Height), ImageLockMode.WriteOnly, PixelFormat.Format32bppArgb);
+                        try
                         {
                             for (int y = 0; y < copy.Height; y++)
-                            {
-                                Marshal.Copy(IntPtr.Add(bits.Scan0, y * bits.Stride), row, 0, row.Length);
-                                if (wasEnabled)
-                                {
-                                    // The original screen is an opaque presentation surface.
-                                    // GDI's retained alpha otherwise accumulates on each paint,
-                                    // leaking the map through black cinematic backgrounds.
-                                    for (int x = 3; x < row.Length; x += 4) row[x] = 255;
-                                    Marshal.Copy(row, 0, IntPtr.Add(bits.Scan0, y * bits.Stride), row.Length);
-                                }
-                                sha.TransformBlock(row, 0, row.Length, row, 0);
-                            }
-                            sha.TransformFinalBlock(new byte[0], 0, 0);
-                            hash = Convert.ToBase64String(sha.Hash);
+                                Marshal.Copy(bgra, y * copy.Width * 4, IntPtr.Add(bits.Scan0, y * bits.Stride), copy.Width * 4);
                         }
-                    }
-                    finally { copy.UnlockBits(bits); }
-                    string id = Context(game) + ":" + screen.GetHashCode() + ":" + copy.Width + ":" + copy.Height + ":" + hash;
-                    var result = O("screen", screen.GetType().Name, "width", copy.Width, "height", copy.Height,
-                        "context", Context(game), "frame_id", id, "unchanged", id == lastId);
-                    if (id == lastId) return result;
-                    if (id != cinematicId)
-                    {
+                        finally { copy.UnlockBits(bits); }
                         using (var stream = new MemoryStream())
                         { copy.Save(stream, ImageFormat.Png); cinematicPng = Convert.ToBase64String(stream.ToArray()); }
-                        cinematicId = id;
                     }
-                    result["png"] = cinematicPng;
-                    return result;
                 }
+                result["png"] = cinematicPng;
             }
-            finally { NativeUi.Enabled = wasEnabled; }
+            return result;
+        }
+
+        private static byte[] RgbaPixels(Bitmap bitmap, bool opaque)
+        {
+            var bits = bitmap.LockBits(new Rectangle(0, 0, bitmap.Width, bitmap.Height), ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
+            var pixels = new byte[bitmap.Width * bitmap.Height * 4];
+            try
+            {
+                for (int y = 0; y < bitmap.Height; y++)
+                    Marshal.Copy(IntPtr.Add(bits.Scan0, y * bits.Stride), pixels, y * bitmap.Width * 4, bitmap.Width * 4);
+            }
+            finally { bitmap.UnlockBits(bits); }
+            for (int i = 0; i < pixels.Length; i += 4)
+            {
+                byte blue = pixels[i]; pixels[i] = pixels[i + 2]; pixels[i + 2] = blue;
+                if (opaque) pixels[i + 3] = 255;
+            }
+            return pixels;
+        }
+        private static void PublishPixels(string relative, byte[] pixels)
+        {
+            string file = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "graphics", relative);
+            Directory.CreateDirectory(Path.GetDirectoryName(file));
+            File.WriteAllBytes(file + ".tmp", pixels);
+            if (File.Exists(file)) File.Replace(file + ".tmp", file, null);
+            else File.Move(file + ".tmp", file);
         }
 
         private static string Describe(Exception error)
@@ -921,6 +977,7 @@ namespace Segodot.Bridge
             throw new BridgeError("order_unavailable", "Destination is obscured by the original interface; use its map to complete the order.");
         }
 
+        private static int counterSlot;
         private static object Counters(GameClass game, Form1 form, Dictionary<string, object> request)
         {
             if (!GameAdapter.Ready(game, form)) throw new BridgeError("not_ready", "Counters require an idle human player's map.");
@@ -960,6 +1017,17 @@ namespace Segodot.Bridge
                         }
                     }
                     finally { NativeUi.Enabled = nativeCapture; }
+                }
+                if (NativeUi.Enabled && request.ContainsKey("raw_rgba") && Convert.ToBoolean(request["raw_rgba"]))
+                {
+                    var pixels = RgbaPixels(atlas, false);
+                    string hash;
+                    using (var sha = SHA256.Create()) hash = Convert.ToBase64String(sha.ComputeHash(pixels));
+                    counterSlot = 1 - counterSlot;
+                    string relative = "segodot-cache/counters-" + counterSlot + ".rgba";
+                    PublishPixels(relative, pixels);
+                    return O("context", Context(game), "graphics_revision", GraphicsRevision,
+                        "rgba_path", relative, "asset_id", hash, "width", atlas.Width, "height", atlas.Height, "counters", entries);
                 }
                 using (var stream = new MemoryStream())
                 {

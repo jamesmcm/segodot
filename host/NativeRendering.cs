@@ -25,6 +25,16 @@ internal static class NativeRendering
                 prefix: new HarmonyMethod(typeof(NativeRendering), "ComposePrefix"),
                 finalizer: new HarmonyMethod(typeof(NativeRendering), "ComposePostfix"));
         harmony.Patch(AccessTools.Constructor(typeof(Bitmap), new[] { typeof(string) }), postfix: new HarmonyMethod(typeof(NativeRendering), "AssetCreated"));
+        foreach (var method in typeof(Image).GetMethods(BindingFlags.Public | BindingFlags.Static))
+            if (method.Name == "FromStream") harmony.Patch(method, postfix: new HarmonyMethod(typeof(NativeRendering), "StreamImageLoaded"));
+        harmony.Patch(AccessTools.Method(typeof(DrawMod), "DrawTrapezoid"), prefix: new HarmonyMethod(typeof(NativeRendering), "Trapezoid"));
+        // Tab controllers retain their initial menus in cloned background bitmaps.
+        // Preserve semantic drawing commands when those backgrounds are restored.
+        harmony.Patch(AccessTools.Method(typeof(Image), "Clone", Type.EmptyTypes),
+            postfix: new HarmonyMethod(typeof(NativeRendering), "ImageCloned"));
+        foreach (var method in AccessTools.GetDeclaredMethods(typeof(Bitmap)))
+            if (method.Name == "Clone" && (method.ReturnType == typeof(Bitmap) || method.ReturnType == typeof(object)))
+                harmony.Patch(method, postfix: new HarmonyMethod(typeof(NativeRendering), "BitmapCloned"));
         harmony.Patch(AccessTools.Method(typeof(Graphics), "FromImage", new[] { typeof(Image) }),
             postfix: new HarmonyMethod(typeof(NativeRendering), "GraphicsCreated"));
         foreach (var method in AccessTools.GetDeclaredMethods(typeof(DrawMod)))
@@ -76,9 +86,14 @@ internal static class NativeRendering
             foreach (var method in AccessTools.GetDeclaredMethods(type))
                 if (method.Name == "loadPageStuff" || method.Name.StartsWith("loadSpecific", StringComparison.Ordinal))
                     harmony.Patch(method,
-                        prefix: new HarmonyMethod(typeof(NativeRendering), "ComposePrefix"),
-                        finalizer: new HarmonyMethod(typeof(NativeRendering), "ComposePostfix"));
+                        prefix: new HarmonyMethod(typeof(NativeRendering), "ScenePrefix"),
+                        finalizer: new HarmonyMethod(typeof(NativeRendering), "ScenePostfix"));
     }
+    private static void ScenePrefix(ref bool[] __state)
+    { __state = new[] { NativeUi.ComposeArt, NativeUi.CaptureScene }; NativeUi.ComposeArt = true; NativeUi.CaptureScene = true; }
+    private static void ScenePostfix(bool[] __state)
+    { NativeUi.ComposeArt = __state[0]; NativeUi.CaptureScene = __state[1]; }
+    private static void Trapezoid(Graphics objGraphics) { NativeUi.UnsupportedSceneDraw(objGraphics); }
     private static void ComposePrefix(ref bool __state) { __state = NativeUi.ComposeArt; NativeUi.ComposeArt = true; }
     private static void ComposePostfix(bool __state) { NativeUi.ComposeArt = __state; }
     private static void CounterComposed(MethodBase __originalMethod, Graphics toG, int tx, int ty)
@@ -97,6 +112,12 @@ internal static class NativeRendering
     }
     private static void AssetLoaded(string filename, Bitmap __result) { NativeUi.TrackAsset(__result, filename); }
     private static void AssetCreated(Bitmap __instance, string __0) { NativeUi.TrackAsset(__instance, __0); }
+    private static void StreamImageLoaded(System.IO.Stream __0, Image __result)
+    { var file = __0 as System.IO.FileStream; if (file != null) NativeUi.TrackAsset(__result as Bitmap, file.Name); }
+    private static void ImageCloned(Image __instance, object __result)
+    { NativeUi.CloneCommands(__instance as Bitmap, __result as Bitmap, new object[0]); }
+    private static void BitmapCloned(Bitmap __instance, object[] __args, object __result)
+    { NativeUi.CloneCommands(__instance, __result as Bitmap, __args); }
     private static void GraphicsCreated(Image __0, Graphics __result) { NativeUi.TrackGraphics(__0, __result); }
     private static bool Text(MethodBase __originalMethod, object[] __args)
     {
@@ -106,24 +127,24 @@ internal static class NativeRendering
     [HarmonyPriority(Priority.First)]
     private static bool Copy(object[] __args)
     {
-        if (!NativeUi.Enabled || NativeUi.ComposeArt) return true;
+        if (!NativeUi.Enabled || (NativeUi.ComposeArt && !NativeUi.CaptureScene)) return true;
         var source = (Bitmap)__args[0]; var target = (Bitmap)__args[1];
         if (__args.Length == 4) NativeUi.CopyText(source, target, new Rectangle(0, 0, source.Width, source.Height),
             new Rectangle((int)__args[2], (int)__args[3], source.Width, source.Height));
         else NativeUi.CopyText(source, target, new Rectangle((int)__args[2], (int)__args[3], (int)__args[4], (int)__args[5]),
             new Rectangle((int)__args[6], (int)__args[7], (int)__args[4], (int)__args[5]));
-        return !NativeUi.LayoutOnly;
+        return NativeUi.ComposeArt || !NativeUi.LayoutOnly;
     }
     private static void Refresh(object __instance) { NativeUi.ResetText(__instance); }
     private static bool Draw(Graphics __instance, MethodBase __originalMethod, object[] __args)
     {
-        if (NativeUi.ComposeArt) return true;
-        if (NativeUi.CaptureAssets && (__originalMethod.Name == "DrawImage" || __originalMethod.Name == "DrawImageUnscaled")) NativeUi.DrawImage(__instance, __args);
         if (!NativeUi.Enabled) return true;
+        if (NativeUi.ComposeArt && !NativeUi.CaptureScene) return true;
+        if (NativeUi.CaptureAssets && (__originalMethod.Name == "DrawImage" || __originalMethod.Name == "DrawImageUnscaled")) NativeUi.DrawImage(__instance, __args);
         NativeUi.GraphicsDrawsSkipped++;
         if (__originalMethod.Name == "DrawString") NativeUi.DrawText(__originalMethod, __args, __instance);
         else NativeUi.DrawPrimitive(__instance, __originalMethod.Name, __args);
-        return false;
+        return NativeUi.ComposeArt;
     }
     private static bool Map(MapPartClass __instance, ref Bitmap __result)
     {

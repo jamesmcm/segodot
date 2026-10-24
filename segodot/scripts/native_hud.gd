@@ -20,8 +20,21 @@ var panel_order: Array[String] = []
 var ui_theme: Theme
 var asset_dir := ""
 var screen := ""
+var native_cinematic := false
 var assets_ready := false
 var builds := 0
+var movement_cost := -1
+
+func set_path_cost(cost: int) -> void:
+	if movement_cost == cost: return
+	movement_cost = cost
+	for key: String in panel_nodes:
+		if not key.begins_with("UdsOrderWindow"): continue
+		var node: Control = panel_nodes[key]
+		if not is_instance_valid(node): continue
+		for child in node.get_children():
+			if child is Art:
+				child.set_movement_cost(cost)
 
 func _ready() -> void:
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -69,6 +82,9 @@ func set_state(data: Dictionary, panels: Array) -> void:
 	state_id = str(data.get("state_id", ""))
 	writable = bool(data.get("writable", false))
 	screen = str(data.get("screen", ""))
+	var next_native := bool(data.get("native_cinematic", false))
+	if next_native != native_cinematic: panel_hashes.clear()
+	native_cinematic = next_native
 	var canvas: Array = data.get("canvas", [])
 	if canvas.size() == 2:
 		var next := Vector2(float(canvas[0]), float(canvas[1]))
@@ -121,7 +137,7 @@ func _build_panel(panel: Dictionary) -> Control:
 	node.clip_contents = true
 	# A panel occupies map space; clicks on its background must not fall through to terrain.
 	var sidebar := str(panel.get("name", "")) in ["LeftSideBar", "RightSideBar"]
-	var fallback := screen in ["DynamicCinematicsScreenClass", "CinematicsScreenClass", "HistoryScreenClass2", "GameLoopScreenClass2"]
+	var fallback := not native_cinematic and screen in ["DynamicCinematicsScreenClass", "CinematicsScreenClass", "HistoryScreenClass2", "GameLoopScreenClass2"]
 	node.mouse_filter = Control.MOUSE_FILTER_IGNORE if sidebar else Control.MOUSE_FILTER_STOP
 	node.mouse_entered.connect(func(): pointer_blocked.emit())
 	# Source window frames have transparent glass areas. An opaque game-colored base keeps
@@ -134,6 +150,7 @@ func _build_panel(panel: Dictionary) -> Control:
 		node.add_child(base)
 	if not fallback:
 		var backdrop := Art.new()
+		backdrop.movement_cost = movement_cost
 		node.add_child(backdrop)
 		backdrop.configure(panel.get("texts", []), assets)
 	var controls := Control.new()
@@ -146,7 +163,7 @@ func _build_panel(panel: Dictionary) -> Control:
 	node.add_child(controls)
 	for entry: Dictionary in panel.get("controls", []):
 		_add_control(controls, entry)
-	if fallback and panel.get("kind", "") == "screen":
+	if screen in ["DynamicCinematicsScreenClass", "CinematicsScreenClass"] and panel.get("kind", "") == "screen":
 		for entry: Dictionary in panel.get("controls", []):
 			if entry.get("id", "") != "screen:continue": continue
 			node.gui_input.connect(func(event: InputEvent):

@@ -15,6 +15,13 @@ var effects_enabled := true
 var music_enabled := false
 var failed_paths: Dictionary = {}
 var last_sequence := 0
+var event_epoch := ""
+var streams: Dictionary = {}
+var resolved_paths: Dictionary = {}
+var cache_bytes := 0
+var event_delays_ms: Array[float] = []
+var last_load_us := 0
+const EFFECT_CACHE_BYTES := 64 * 1024 * 1024
 
 func _ready() -> void:
 	music = AudioStreamPlayer.new()
@@ -27,11 +34,16 @@ func _ready() -> void:
 		effects.append(player)
 
 func configure(config: Dictionary) -> void:
+	var previous_directory := game_dir
 	game_dir = str(config.get("game_dir", ""))
 	if game_dir.is_empty():
 		var assets := str(config.get("asset_dir", ""))
 		if not assets.is_empty():
 			game_dir = assets.get_base_dir()
+	if previous_directory != game_dir:
+		streams.clear()
+		resolved_paths.clear()
+		cache_bytes = 0
 	# The original audio settings arrive with the first UI frame.
 	music_volume = 0.7
 	effects_enabled = true
@@ -59,15 +71,23 @@ func apply_state(audio: Dictionary) -> void:
 func accept_events(data: Dictionary) -> void:
 	var after := last_sequence
 	var latest := int(data.get("latest", 0))
+	var epoch := str(data.get("epoch", ""))
 	# Loading a save resets the host's event sequence; accept the new stream rather than
 	# ignoring every event as stale.
-	if latest < after: after = 0
+	if not epoch.is_empty():
+		if epoch != event_epoch: after = 0; event_epoch = epoch
+		elif latest < after: return # An older poll can arrive after an action's sounds.
+	elif latest < after: after = 0
 	last_sequence = maxi(after, latest)
 	for event in data.get("events", []):
 		if int(event.get("sequence", 0)) <= after: continue
 		match str(event.get("kind", "")):
 			"effect":
-				if effects_enabled: play_effect(str(event.get("path", "")), float(event.get("volume", 1.0)))
+				if effects_enabled:
+					play_effect(str(event.get("path", "")), float(event.get("volume", 1.0)))
+					if event.has("emitted_at_ms"):
+						event_delays_ms.append(maxf(0.0, Time.get_unix_time_from_system() * 1000.0 - float(event.emitted_at_ms)))
+						if event_delays_ms.size() > 128: event_delays_ms.pop_front()
 			"music":
 				if music_enabled:
 					music_wanted = true
@@ -82,6 +102,7 @@ func accept_events(data: Dictionary) -> void:
 				stop_music()
 
 func play_effect(relative: String, volume: float) -> void:
+	var started := Time.get_ticks_usec()
 	var path := resolve(relative)
 	if path.is_empty(): return
 	var stream := load_stream(path)
@@ -92,6 +113,7 @@ func play_effect(relative: String, volume: float) -> void:
 	player.stream = stream
 	player.volume_db = linear_to_db(maxf(clampf(volume, 0.0, 1.0) * 0.9, 0.0001))
 	player.play()
+	last_load_us = Time.get_ticks_usec() - started
 
 func play_music(relative: String, loop := true, volume := -1.0) -> void:
 	var path := resolve(relative)
@@ -113,9 +135,21 @@ func stop_music() -> void:
 	music.stream = null
 
 func load_stream(path: String, music := false) -> AudioStream:
+	if not music and streams.has(path): return streams[path]
+	var stream: AudioStream
 	match path.get_extension().to_lower():
-		"ogg": return AudioStreamOggVorbis.load_from_file(path)
-		"wav": return AudioStreamWAV.load_from_file(path)
+		"ogg": stream = AudioStreamOggVorbis.load_from_file(path)
+		"wav": stream = AudioStreamWAV.load_from_file(path)
+	if stream != null:
+		if not music:
+			var bytes: int = stream.data.size() if stream is AudioStreamWAV else FileAccess.get_file_as_bytes(path).size()
+			if cache_bytes + bytes > EFFECT_CACHE_BYTES:
+				streams.clear()
+				cache_bytes = 0
+			if bytes <= EFFECT_CACHE_BYTES:
+				streams[path] = stream
+				cache_bytes += bytes
+		return stream
 	if failed_paths.has(path): return null
 	failed_paths[path] = true
 	push_warning("Unsupported original audio asset: " + path)
@@ -123,6 +157,7 @@ func load_stream(path: String, music := false) -> AudioStream:
 
 func resolve(relative: String) -> String:
 	if relative.is_empty(): return ""
+	if resolved_paths.has(relative): return resolved_paths[relative]
 	if relative.is_absolute_path():
 		return relative if FileAccess.file_exists(relative) else ""
 	var current := game_dir
@@ -142,5 +177,6 @@ func resolve(relative: String) -> String:
 				break
 		if match_name.is_empty(): return ""
 		current = current.path_join(match_name)
+	resolved_paths[relative] = current
 	return current
 

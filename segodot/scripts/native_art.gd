@@ -90,6 +90,7 @@ func configure(value: Array, source_assets: RefCounted, split_transforms := true
 
 func _add_run(block: Array) -> Control:
 	var run := get_script().new() as Control
+	run.movement_cost = movement_cost
 	add_child(run)
 	run.size = size
 	run.configure(block, assets, false)
@@ -140,6 +141,14 @@ func _font(entry: Dictionary) -> Font:
 	if slanted and not heavy: return italic
 	return regular
 
+var movement_cost := -1
+
+func set_movement_cost(cost: int) -> void:
+	movement_cost = cost
+	queue_redraw()
+	for child in get_children():
+		if child.get_script() == get_script(): child.set_movement_cost(cost)
+
 func _draw() -> void:
 	for item: Dictionary in prepared:
 		var entry: Dictionary = item.entry
@@ -166,10 +175,16 @@ func _draw() -> void:
 		else:
 			var text := str(entry.text).replace("<FIXEDSYS>", "")
 			var font: Font = _font(entry)
-			# GDI font sizes are points at 96 DPI. Canvas reflow changes available space,
-			# not the physical size of every label on an ultrawide display.
-			var font_size := maxi(9, int(round(float(entry.get("font_size", 14)) * (96.0 / 72.0))))
-			var original_width := float(entry.get("width", 0))
+			var width_override := -1.0
+			if text.begins_with("MOVE MODE"):
+				var replacement := "MOVE MODE" + (": " + str(movement_cost) + " AP" if movement_cost >= 0 else "")
+				var text_size := maxi(1, int(round(float(entry.get("font_px", float(entry.get("font_size", 12)) * 4.0 / 3.0)))))
+				point.x -= font.get_string_size(replacement, HORIZONTAL_ALIGNMENT_LEFT, -1, text_size).x - font.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, text_size).x
+				width_override = font.get_string_size(replacement, HORIZONTAL_ALIGNMENT_LEFT, -1, text_size).x
+				text = replacement
+			# Fonts can be specified in pixels or points. Keep the original physical size.
+			var font_size := maxi(9, int(round(float(entry.get("font_px", float(entry.get("font_size", 14)) * (96.0 / 72.0))))))
+			var original_width := width_override if width_override >= 0 else float(entry.get("width", 0))
 			var measured := font.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size).x
 			# Use a naturally larger, antialiased face first. Only shrink the point size when
 			# the original box is genuinely tighter; never horizontally squash glyphs unless

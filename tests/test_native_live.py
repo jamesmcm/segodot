@@ -60,6 +60,10 @@ class NativeTests(unittest.TestCase):
             snapshot = self.client.request("get_snapshot")
             counters = self.client.request("get_map_counters", context=snapshot["context"], graphics_revision=snapshot["graphics_revision"])
             self.assertTrue(counters["counters"])
+            raw = self.client.request("get_map_counters", context=snapshot["context"], graphics_revision=snapshot["graphics_revision"], raw_rgba=True)
+            pixels = Path(config["asset_dir"]) / raw["rgba_path"]
+            self.assertEqual(pixels.stat().st_size, raw["width"] * raw["height"] * 4)
+            self.assertEqual(counters["counters"], raw["counters"])
             expected = {u["index"] for u in snapshot["units"]} | {u["index"] for u in snapshot.get("contacts", [])}
             self.assertEqual({c["unit"] for c in counters["counters"]}, expected)
         if self.ui["ready"]:
@@ -156,6 +160,12 @@ class NativeTests(unittest.TestCase):
         first = self.client.request("get_cinematic_frame")
         self.assertTrue(first["png"])
         self.assertFalse(first["unchanged"])
+        raw = self.client.request("get_cinematic_frame", raw_rgba=True)
+        self.assertEqual(raw["frame_id"], first["frame_id"])
+        config = json.loads(CONNECTION.read_text())
+        pixels = Path(config["asset_dir"]) / raw["rgba_path"]
+        self.assertEqual(pixels.stat().st_size, raw["width"] * raw["height"] * 4)
+        self.assertEqual(pixels.read_bytes()[3::4], b"\xff" * (raw["width"] * raw["height"]))
         for _ in range(20):
             again = self.client.request("get_cinematic_frame", last_frame_id=first["frame_id"])
             if again["unchanged"]:
@@ -166,6 +176,68 @@ class NativeTests(unittest.TestCase):
             first = again
         else:
             self.fail("The static Vidcom page never reached a reusable frame")
+
+    def test_cached_movement_matches_original_hover(self):
+        self.writable_map()
+        world = self.client.request("get_snapshot")
+        for unit in [u for u in world["units"] if not u["is_hq"] and u["ap"] >= 50][:8]:
+            self.client.request("select_unit", unit=unit["index"], map=world["map"]["index"],
+                                origin_x=unit["x"], origin_y=unit["y"], context=world["context"], operation_id=uuid.uuid4().hex)
+            before = self.client.request("get_native_ui")["graphics_revision"]
+            ui = self.key(77)
+            field = ui.get("movement_field")
+            if field and len(field["cells"]) > 1:
+                break
+            self.key(27)
+        else:
+            self.skipTest("Save needs an ordinary mobile formation")
+        self.assertEqual(before, ui["graphics_revision"], "Entering move mode and key release must not rebuild the world")
+        cells = {(v[0], v[1]): v for v in field["cells"]}
+        for target in [xy for xy, v in cells.items() if 0 < v[2] < 999][:8]:
+            expected, seen, at = [], set(), target
+            while at in cells and at not in seen:
+                seen.add(at)
+                expected.append(list(at))
+                at = tuple(cells[at][3:5])
+            original = self.client.request("hover_hex", x=target[0], y=target[1])
+            self.assertEqual(original["path"], expected)
+            self.assertEqual(original["cost"], cells[target][2])
+        self.assertEqual(before, self.client.request("get_native_ui")["graphics_revision"])
+
+    def test_logistics_routes_follow_original_layer_controls(self):
+        self.writable_map()
+        ui = self.client.request("get_native_ui")
+        if not any("Bottlenecks" in c.get("label", "") for c in self.controls(ui, "RightSideBar")):
+            ui = self.action(kind="click", target=self.find("MAP LAYERS BAR", ui)["id"])["ui"]
+        for label, mode in (("Current Logistical", 1), ("Used Logistical", 2),
+                            ("initial start-of-turn", 3), ("Bottlenecks", 4), ("preview of upcomming", 5)):
+            control = self.find(label, ui, "RightSideBar")
+            revision = ui["graphics_revision"]
+            ui = self.action(kind="click", target=control["id"])["ui"]
+            self.assertEqual(revision, ui["graphics_revision"], "LIS overlays must retain the counter atlas")
+            if ui["hud"]["layers"]["logistics"] != mode:  # Toggle off an already active layer, then on.
+                ui = self.action(kind="click", target=self.find(label, ui, "RightSideBar")["id"])["ui"]
+            self.assertEqual(ui["hud"]["layers"]["logistics"], mode)
+            world = self.client.request("get_snapshot")
+            routes = [r for h in world["hexes"] for r in (h.get("logistics_overlay") or {}).get("routes", [])]
+            self.assertTrue(routes, "A supply-network save must export directional routes for every LIS layer")
+            self.assertTrue(all(0 <= r["direction"] <= 6 and r["width"] >= 0 for r in routes))
+            self.assertTrue(any(r["width"] > 0 for r in routes))
+            self.assertTrue(all("logistics_overlay" not in h for h in world["hexes"] if h["visibility"] == "unknown"))
+        self.action(kind="click", target=self.find("preview of upcomming", ui, "RightSideBar")["id"])
+
+    def test_reports_menu_is_painted_before_first_selection(self):
+        self.writable_map()
+        before = self.client.request("get_native_ui")["graphics_revision"]
+        ui = self.action(kind="click", target=self.find("REP.")["id"])["ui"]
+        self.assertEqual(before, ui["graphics_revision"], "Opening reports does not change map/counter graphics")
+        panel = next(p for p in ui["panels"] if p["name"] == "TabManagementWindowClass2")
+        menu = next(c for c in panel["controls"] if c["source"] == "ListSubPartClass")
+        labels = [str(c.get("text", "")) for c in menu["art"] if "text" in c]
+        self.assertTrue(labels, "The left menu must paint on first open, without a selection click")
+        self.assertTrue(any(c.get("text", "") == "OVERVIEWS" for c in panel["texts"]))
+        again = self.client.request("get_native_ui")
+        self.assertEqual(ui["panels"], again["panels"])
 
     def test_movement_through_native_hotkey_and_hex(self):
         self.writable_map()

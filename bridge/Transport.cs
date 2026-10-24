@@ -37,7 +37,7 @@ namespace Segodot.Bridge
         {
             return command == "native_action" || command == "ui_input" || command == "open_system" || command == "select_unit"
                 || command == "move_unit" || command == "load_save" || command == "resize_canvas"
-                || command == "set_audio";
+                || command == "set_audio" || command == "hover_hex";
         }
 
         internal static bool IsDialog(string command)

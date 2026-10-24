@@ -98,7 +98,7 @@ namespace Segodot.Bridge
                 if (x < 0 || y < 0 || x >= map.HexObj.GetLength(0) || y >= map.HexObj.GetLength(1))
                     throw new BridgeError("invalid_argument", "Hex coordinates are out of bounds.");
                 return Obj("map", mapIndex, "round", game.Data.Round, "player_regime", game.Data.Turn,
-                    "hex", Hex(game, map.HexObj[x, y], x, y), "units", Units(game, mapIndex, x, y));
+                    "hex", Hex(game, map.HexObj[x, y], x, y, mapIndex), "units", Units(game, mapIndex, x, y));
             }
             return Snapshot(game, form, mapIndex);
         }
@@ -144,7 +144,7 @@ namespace Segodot.Bridge
             var hexes = new List<object>();
             for (int y = 0; y < map.HexObj.GetLength(1); y++)
                 for (int x = 0; x < map.HexObj.GetLength(0); x++)
-                    hexes.Add(Hex(game, map.HexObj[x, y], x, y));
+                    hexes.Add(Hex(game, map.HexObj[x, y], x, y, mapIndex));
             var terrains = new List<object>();
             for (int i = 0; i <= game.Data.LandscapeTypeCounter && i < game.Data.LandscapeTypeObj.Length; i++)
                 if (game.Data.LandscapeTypeObj[i] != null)
@@ -174,7 +174,7 @@ namespace Segodot.Bridge
                 "hexes", hexes, "units", Units(game, mapIndex, -1, -1), "contacts", Contacts(game, mapIndex));
         }
 
-        private static object Hex(GameClass game, HexClass hex, int x, int y)
+        private static object Hex(GameClass game, HexClass hex, int x, int y, int mapIndex)
         {
             int player = game.Data.Turn;
             bool visible = !game.Data.ShrowdOn || hex.get_SeeNow(player) > 0;
@@ -184,7 +184,11 @@ namespace Segodot.Bridge
                 "regime", visible ? hex.Regime : terrain >= 0 ? hex.get_LastReg(player) : -1,
                 "sprite", visible ? hex.SpriteNr : terrain >= 0 ? hex.get_LastSpr(player) : -1);
             int logistics = LogisticsValue(game, hex);
-            if (logistics >= 0) result["logistics"] = logistics;
+            if (logistics >= 0 && terrain >= 0)
+            {
+                result["logistics"] = logistics;
+                result["logistics_overlay"] = LogisticsOverlay.Describe(game, hex, x, y, mapIndex);
+            }
             if (visible)
             {
                 result["name"] = hex.Name ?? "";

@@ -15,14 +15,14 @@ Hello returns protocol, exact game assembly version, capabilities, and actual `r
 | `get_hex_details` | `x`, `y`, optional `map` | One filtered hex and own formations |
 | `get_render_manifest` | none; idle human map required | Installed source terrain/road/river paths, terrain ordering/overrides, sprite mask-to-sheet lookup, planet color rules, texture tiling and hex geometry; no Mono raster data |
 | `get_live_reports` | Optional `epoch`, `after` sequence | Immutable completed battle summaries for the human observer; available during AI work; `epoch`, `latest`, `oldest`, `retained_limit` and ordered `reports` |
-| `get_audio_events` | Optional `after` sequence | Captured original `SoundMod` calls (`effect`, `music`, `stop_music`, `stop_effect`, `stop_all`) with relative asset path and volume; served on the socket thread |
-| `get_cinematic_frame` | optional `last_frame_id` | On cinematics/history/turn screens, returns `frame_id`, dimensions, screen class and a PNG. Matching pixel content and screen/context return `unchanged: true` without PNG encoding or transfer. In native mode the fallback is an opaque composed screen with transparent native interaction regions above it; UI art/text is not drawn a second time. Ordinary map/UI presentation remains semantic. |
+| `get_audio_events` | Optional `after` sequence and `epoch` | Captured original `SoundMod` calls (`effect`, `music`, `stop_music`, `stop_effect`, `stop_all`) with relative asset path, volume and `emitted_at_ms`; served on the socket thread. Epochs distinguish save reloads from out-of-order polls |
+| `get_cinematic_frame` | optional `last_frame_id`, `raw_rgba` | On cinematics/history/turn screens, returns `frame_id`, dimensions, screen class and a PNG. Matching pixel content and screen/context return `unchanged: true` without PNG encoding or transfer. Native static pages also reuse the composition until the original controller requests a repaint. Native local clients can request `raw_rgba: true` to receive an `rgba_path` below the configured asset directory, containing exactly `width * height * 4` RGBA8 bytes; two alternating files bound storage. Animated history/progress screens still repaint. In native mode the fallback is an opaque composed screen with transparent native interaction regions above it; UI art/text is not drawn a second time. Ordinary map/UI presentation remains semantic. |
 | `hover_hex` | `x`, `y` | Runs the original map hover/pathfinding controller and returns its movement preview (`path`, `move_path`, `group_paths`, `active`, `order_type`, `mouse_over`, `cost`). Presentation-only; no operation ID. Negative coordinates clear the preview. |
 | `get_ui_events` | Optional `after` sequence | Actions requested by the SEGODOT tab in the original Preferences screen (`load_save`, `reflow`, `fullscreen`, `native_map`, `strategic_map`, `minimap`, `battle_reports`, `music`, `refresh`, `reconnect`, `snapshot`). Actions are consumed by the query so a restarted frontend cannot replay a toggle. |
 | `get_runtime_info` | none | Diagnostic backend, owned DLC flags, Vidcom count, fonts and terrain-cache hashes; relatively expensive, not an interactive polling command |
 | `get_ui_frame` | Optional `last_frame_id` | Frame metadata, dimensions, frame ID, context, screen, controls, systems, busy/writable flags. With `frame_path` configured, `shared: true` and no PNG; read pixels from the shared mailbox. Without it, the legacy base64 PNG is returned and omitted when the ID is unchanged. |
 | `get_map_tiles` | `context`, `map`, `hexes: [{x,y}, ...]` (1–32) | Original 128×96 hex graphics in an 8-column PNG atlas; `tiles` lists coordinates/rectangles |
-| `get_map_counters` | `context`, `graphics_revision`; idle human map | Own-unit and visible-contact counters prepared with original DrawUnitBig in a 16-column atlas of 80×80 cells; stale revisions are rejected. Godot reuses the atlas during camera movement. |
+| `get_map_counters` | `context`, `graphics_revision`, optional `raw_rgba`; idle human map | Own-unit and visible-contact counters prepared with original DrawUnitBig in a 16-column atlas of 80×80 cells; stale revisions are rejected. Godot reuses the atlas during camera movement. Native local clients request `raw_rgba: true` for a bounded local RGBA8 file plus dimensions and content `asset_id`, avoiding PNG/base64/JSON encoding; the default PNG response remains supported. |
 | `get_systems` | none | Controller shortcut catalogue; entries are not assertions of end-to-end test coverage |
 | `get_dialog` | none | `active: false` or a native dialog descriptor |
 | `get_operation` | `operation_id` | Retained result/error, or `status: "unknown"` |
@@ -184,3 +184,34 @@ map rendering uses these fields for units, labels, hex grid, regime tinting and 
 Native presentation additions (2026-10-23): snapshots include optional `camera: [corner_x, corner_y, original_zoom]` for initial view parity. Native `click` actions accept optional integer `offset_x`/`offset_y` within the displayed target rectangle; the host validates both bounds before dispatching the original pointer handler. Large strategic/target map hit regions use these offsets instead of treating every click as a centre click. Overview artwork can contain `native_map` with the original staggered square-cell `grid`, and image commands can include a 25-element GDI `color_matrix`, applied by Godot.
 
 Counter atlas membership matches exactly the snapshot’s own units and visible contacts, including unidentified contacts rendered with the original recon-limited artwork. Transported enemy units are excluded as they are from `contacts`; artwork does not add identification fields.
+
+Native responsiveness additions (2026-10-24):
+
+- `get_native_ui` includes monotonic `ui_serial` within `ui_session`. Clients discard older
+  responses from the same session when input and presentation requests overlap.
+- Selection-only hex clicks, key releases and map/navigation hotkeys retain the world
+  `graphics_revision`. Descriptor `state_id` still changes with controls. Actions that can
+  mutate the simulation continue to invalidate world/counter graphics.
+- Ordinary single-unit move mode can provide `movement_field: {id, cells}`. Each cell is
+  `[x, y, original_cost, predecessor_x, predecessor_y, shade_index]`; negative predecessor
+  coordinates end the trace. This is the original `TempValue`/`TempCameFrom` field, cached
+  until the order/unit/world changes. Special/group orders retain `hover_hex`. Actual movement
+  always goes through the original controller. The render manifest provides `arrow_sheet`,
+  49 `arrow_cells` (destination/origin facings from -1 through 5), and `movement_shades`.
+- `native_action` optionally accepts `audio_after` and `audio_epoch` and returns `audio_events`.
+  Audio polling remains available independently. Sequence/epoch deduplication prevents a late
+  poll from replaying an effect already delivered with an action.
+- Known hexes include `logistics_overlay` when an LIS layer is active: seven directional/centre
+  routes with original fourth-root line widths, capacity, points, bottleneck percentages,
+  RGBA colours, organic dotted widths/colours, asset preview widths, and centre labels. Modes
+  are available/used/initial/bottleneck/preview (1–5). Unknown hexes omit this presentation.
+  These are original simulation values; the native renderer does not calculate supply.
+
+Native static Vidcom pages can set `native_cinematic: true` in `get_native_ui`. Their existing
+semantic screen panel then contains the installed scene image/layers, paper, frames and text,
+plus the original click regions. Clients render it as ordinary native art and stop cinematic
+frame polling. File-stream-loaded source images and cloned/cropped layers retain their source
+identity. Scenes with an unsupported image transform continue to use `get_cinematic_frame`;
+`native_cinematic` is a capability for the current page, not a promise about every event.
+Text commands include `font_px` to distinguish GDI fonts specified in pixels from points.
+The manifest's `fonts` records original font family, size, units and style for comparison.

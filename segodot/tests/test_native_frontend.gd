@@ -2,6 +2,9 @@ extends SceneTree
 const World = preload("res://scripts/world_snapshot.gd")
 class TestApp extends "res://scripts/native_main.gd":
 	func _ready() -> void: _build_ui()
+class CountingAudio extends "res://scripts/audio_manager.gd":
+	var played := 0
+	func play_effect(_path: String, _volume: float) -> void: played += 1
 var errors := 0
 func check(value: bool, message: String) -> void:
 	if not value: errors += 1; push_error(message)
@@ -119,6 +122,11 @@ func run() -> void:
 	app.map_view.set_world(app.world)
 	app.map_view.set_path({"path":[[5,5],[4,5]],"group_paths":[[[5,5],[5,4],[4,4]]],"mouse_over":[5,5]})
 	check(app.map_view.path_groups.size() == 1, "Group movement paths reach the native map")
+	var order_panel: Control = app.hud.panel_nodes["UdsOrderWindowClass:3"]
+	order_panel.name = "RenamedAfterPanelReplacement"
+	app.map_view.set_path({"path":[[5,5],[4,5]], "mouse_over":[5,5], "cost":37})
+	var order_art: Control = order_panel.get_children().filter(func(child): return child.get_script() == preload("res://scripts/native_art.gd"))[0]
+	check(order_art.movement_cost == 37, "AP cost reaches the status artwork even when Godot renamed a replaced panel")
 	var before_actions: int = app.actions.size()
 	app.minimap.visible = false
 	app._action({"kind":"click","label":"MINIMAP"})
@@ -156,6 +164,49 @@ func run() -> void:
 	pointer.position = Vector2(600,300)
 	app.hud.panel_nodes["DynamicCinematicsScreenClass:-1"].gui_input.emit(pointer)
 	check(app.actions.size() == 1 and app.actions[0].target == "screen:continue", "Clicking cinematic artwork continues through its original controller")
+	app.map_view.set_movement_field({"id":"original-field", "cells":[[0,0,0,-1,-1,0], [0,1,10,0,0,0], [1,1,20,0,1,0]]})
+	check(app.map_view.preview_movement(Vector2i(1,1)), "An engine movement field handles hover locally")
+	check(app.map_view.path_points == [Vector2i(1,1),Vector2i(0,1),Vector2i(0,0)] and app.map_view.path_cost == 20, "Local preview follows original predecessors and cost")
+	app.map_view.preview_movement(Vector2i(2,2))
+	check(app.map_view.path_points.is_empty() and app.map_view.path_cost == -1, "Unreachable hover clears the previous route")
+	app.map_view.set_movement_field(null)
+	check(app.map_view.movement_cells.is_empty(), "Changing order invalidates the old predecessor field")
+	var audio := CountingAudio.new()
+	root.add_child(audio)
+	audio.accept_events({"epoch":"first", "latest":2, "events":[{"sequence":2,"kind":"effect","path":"click.wav"}]})
+	audio.accept_events({"epoch":"first", "latest":1, "events":[{"sequence":1,"kind":"effect","path":"click.wav"}]})
+	check(audio.played == 1 and audio.last_sequence == 2, "A late audio poll cannot replay sounds delivered with an action")
+	audio.accept_events({"epoch":"new-save", "latest":1, "events":[{"sequence":1,"kind":"effect","path":"click.wav"}]})
+	check(audio.played == 2 and audio.last_sequence == 1, "A new save can restart the sound sequence")
+	var wav := AudioStreamWAV.new()
+	wav.format = AudioStreamWAV.FORMAT_8_BITS
+	wav.mix_rate = 22050
+	wav.data = PackedByteArray([128,128,128,128])
+	var sound_path := "user://native-audio-cache-test.wav"
+	wav.save_to_wav(sound_path)
+	check(audio.load_stream(sound_path) == audio.load_stream(sound_path), "Repeated sound effects reuse the decoded stream")
+	DirAccess.remove_absolute(sound_path)
+	audio.queue_free()
+	var native_event := management.duplicate(true)
+	native_event["screen"] = "DynamicCinematicsScreenClass"
+	native_event["native_cinematic"] = true
+	native_event["panels"] = [{"name":"DynamicCinematicsScreenClass","kind":"screen","order":-1,"position":[0,0],"size":[1920,1080],"texts":[],"controls":[{"id":"screen:continue","source":"screen_hit","type":"button","label":"Continue","enabled":true,"rect":[1,1040,100,30]}]}]
+	app._accept_ui(native_event)
+	check(not app._has_cinematic_screen() and not app.map_view.visible, "A native event uses source artwork without polling composed frames or showing the map")
+	app.actions.clear()
+	var native_screen: Control = app.hud.panel_nodes["DynamicCinematicsScreenClass:-1"]
+	native_screen.gui_input.emit(pointer)
+	check(app.actions.size() == 1 and app.actions[0].target == "screen:continue", "Clicking a native event's background uses the original Continue controller")
+	var newer := app.ui.duplicate(true)
+	newer["ui_session"] = "test-session"
+	newer["ui_serial"] = 2
+	newer["state_id"] = "newer"
+	app._accept_ui(newer)
+	var stale := newer.duplicate(true)
+	stale["ui_serial"] = 1
+	stale["state_id"] = "stale"
+	app._accept_ui(stale)
+	check(app.ui.state_id == "newer", "A delayed presentation response cannot roll back an input response")
 	app.queue_free()
 	for i in range(3): await process_frame
 	print("Native frontend checks: ", "PASS" if errors==0 else "FAIL")

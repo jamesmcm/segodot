@@ -59,6 +59,7 @@ func _process(_delta: float) -> void:
 	if connecting:
 		if status == StreamPeerTCP.STATUS_CONNECTED:
 			connecting = false
+			peer.set_no_delay(true)
 			request("hello", {"protocol": 1, "token": config.token})
 		elif status == StreamPeerTCP.STATUS_ERROR or Time.get_ticks_msec() > connect_deadline:
 			_drop("Bridge connection failed. Start tools/launch.py and reconnect.")

@@ -37,6 +37,11 @@ func _draw() -> void:
 		else:
 			var shade := Color.WHITE if hex.visibility == "visible" else Color(0.6, 0.6, 0.6)
 			map.assets.draw_terrain(self, hex, center, shade, map, coord)
+		if not map.overview and map.movement_cells.has(coord):
+			var shade_index := int(map.movement_cells[coord][2])
+			if shade_index >= 0 and shade_index < map.assets.movement_shades.size():
+				var movement_texture: Texture2D = map.assets.movement_shades[shade_index]
+				if movement_texture != null: draw_texture_rect(movement_texture, Rect2(center - Vector2(64,48), Vector2(128,96)), false)
 		var owner := int(hex.get("regime", -1))
 		if (map.overview or map.political or regime_colors) and owner >= 0:
 			var tint: Color = world.regime_color(owner)
@@ -54,14 +59,6 @@ func _draw() -> void:
 					var b: Vector2 = center + map.corners[(edge + 1) % 6]
 					draw_line(a, b, Color(0.03, 0.025, 0.02, 0.75), width + 1.6, true)
 					draw_line(a, b, world.regime_color(owner).lightened(0.3), width, true)
-		if logistics_mode > 0 and hex.has("logistics") and not map.overview:
-			var value := int(hex.logistics)
-			var ratio := clampf(float(value) / maxf(1.0, float(map.logistics_max)), 0.0, 1.0)
-			var heat := Color(0.18 + 0.78 * ratio, 0.62 - 0.42 * ratio, 0.16, 0.18 + 0.30 * ratio)
-			draw_colored_polygon(polygon.slice(0, 6), heat)
-			if map.zoom > 0.32:
-				draw_string_outline(map.font, center + Vector2(-12, 5), str(value), HORIZONTAL_ALIGNMENT_LEFT, -1, 13, 4, Color(0.06, 0.05, 0.02, 0.9))
-				draw_string(map.font, center + Vector2(-12, 5), str(value), HORIZONTAL_ALIGNMENT_LEFT, -1, 13, Color("fff4c8"))
 		for key: String in ["rivers", "roads"]:
 			var edges: Array = hex.get(key, [])
 			if map.assets.draw_edges(self, key, edges, center, Color.WHITE): continue
@@ -70,6 +67,8 @@ func _draw() -> void:
 				var end: Vector2 = (center + map.center_of(map.neighbor(coord, facing))) / 2
 				draw_line(center, end, Color("5d9eae") if key == "rivers" else Color("d6bb84"),
 					maxf(2.4, 1.0 / map.zoom) if map.overview or map.political else 2.4, true)
+		if logistics_mode > 0 and not map.overview:
+			_draw_logistics(hex.get("logistics_overlay"), center, logistics_mode)
 		if hex.has("location"):
 			var radius: float = maxf(3.0, 1.4 / map.zoom) if map.overview else 3.0
 			draw_rect(Rect2(center - Vector2.ONE * radius * 1.4, Vector2.ONE * radius * 2.8), Color("25251c"))
@@ -104,3 +103,38 @@ func _draw() -> void:
 				continue
 			map.assets.draw_unit(self, unit, center, world)
 			if stack.size() > 1: draw_string(map.font, center + Vector2(28, -30), str(stack.size()), HORIZONTAL_ALIGNMENT_LEFT, -1, 13, Color.WHITE)
+
+# Original DrawHex LIS geometry at the 128x96 source scale. Retained per chunk,
+# so panning/hovering never rebuilds these routes or recomputes logistics.
+func _draw_logistics(data: Variant, center: Vector2, mode: int) -> void:
+	if not data is Dictionary: return
+	var ends := [Vector2(0,-48), Vector2(51.2,-24), Vector2(51.2,24), Vector2(0,48), Vector2(-51.2,24), Vector2(-51.2,-24)]
+	for route: Dictionary in data.get("routes", []):
+		var direction := int(route.direction)
+		var width := float(route.width) * 2.0
+		var rgba: Array = route.color
+		var color := Color(float(rgba[0])/255.0, float(rgba[1])/255.0, float(rgba[2])/255.0, float(rgba[3])/255.0)
+		if direction == 6:
+			if width > 0: draw_rect(Rect2(center - Vector2.ONE * width, Vector2.ONE * width * 2), color)
+		else:
+			var end: Vector2 = center + ends[direction]
+			var organic_width: float = float(route.get("organic_width", 0)) * (1.0 / map.zoom if mode == 4 else 2.0)
+			if organic_width > 0:
+				var organic: Array = route.organic_color
+				draw_dashed_line(center, end, Color(float(organic[0])/255.0, float(organic[1])/255.0, float(organic[2])/255.0), organic_width, 6.0, false)
+			if width > 0: draw_line(center, end, color, width)
+		var asset_width := float(route.get("asset_width", 0)) * 2.0
+		if asset_width > 0:
+			if direction == 6: draw_rect(Rect2(center - Vector2.ONE * asset_width, Vector2.ONE * asset_width * 2), Color8(225,130,225))
+			else: draw_line(center, center + ends[direction], Color8(225,130,225), asset_width)
+	if map.zoom < 0.4: return
+	_draw_logistics_label(str(data.get("label", "")), center + Vector2(0, 16 if map.zoom >= 0.75 else 32), Color8(0,128,0) if mode == 1 else Color8(150,150,150))
+	_draw_logistics_label(str(data.get("organic_label", "")), center - Vector2(0,16 if map.zoom >= 0.75 else 32), Color8(150,150,150))
+	_draw_logistics_label(str(data.get("asset_label", "")), center - Vector2(0,4), Color8(50,0,50))
+
+func _draw_logistics_label(label: String, at: Vector2, color: Color) -> void:
+	if label.is_empty(): return
+	var width: float = map.font.get_string_size(label, HORIZONTAL_ALIGNMENT_LEFT, -1, 20).x
+	var origin := at + Vector2(-width/2.0, 7)
+	draw_string(map.font, origin + Vector2.ONE * 2, label, HORIZONTAL_ALIGNMENT_LEFT, -1, 20, Color.BLACK)
+	draw_string(map.font, origin, label, HORIZONTAL_ALIGNMENT_LEFT, -1, 20, color)

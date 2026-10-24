@@ -108,8 +108,8 @@ func run() -> void:
  check(app.ui.screen=="PlayScreenClass2" and has_resource,"Escape returns to the native map panes")
  app._key(86)
  deadline = Time.get_ticks_msec() + 15000
- while (app.ui.screen != "DynamicCinematicsScreenClass" or not app.cinematic.visible) and Time.get_ticks_msec() < deadline: await process_frame
- check(app.cinematic.visible and app.hud.visible, "Vidcom frame is displayed with native interaction regions above it")
+ while (app.ui.screen != "DynamicCinematicsScreenClass" or not (app.cinematic.visible or app.ui.get("native_cinematic", false))) and Time.get_ticks_msec() < deadline: await process_frame
+ check((app.cinematic.visible or app.ui.get("native_cinematic", false)) and app.hud.visible, "Vidcom is drawn natively where supported, with original interaction regions")
  await capture("vidcom")
  app._key(27)
  deadline = Time.get_ticks_msec() + 15000

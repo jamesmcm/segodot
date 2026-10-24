@@ -46,6 +46,10 @@ internal static class HostPaths
         foreach (Type type in new[] { typeof(File), typeof(Directory) })
             harmony.Patch(AccessTools.Method(type, "Exists"), prefix: new HarmonyMethod(typeof(HostPaths), "PathPrefix"));
         harmony.Patch(AccessTools.Constructor(typeof(DirectoryInfo), new[] { typeof(string) }), prefix: new HarmonyMethod(typeof(HostPaths), "OpenPrefix"));
+        // GDI+'s font loader bypasses FileStream. Dynamic report/Vidcom fonts use
+        // Windows casing and otherwise silently fall back to Georgia on Linux.
+        harmony.Patch(AccessTools.Method(typeof(System.Drawing.Text.PrivateFontCollection), "AddFontFile"),
+            prefix: new HarmonyMethod(typeof(HostPaths), "OpenPrefix"));
         foreach (var ctor in typeof(FileStream).GetConstructors())
             if (ctor.GetParameters().Length > 0 && ctor.GetParameters()[0].ParameterType == typeof(string))
                 harmony.Patch(ctor, prefix: new HarmonyMethod(typeof(HostPaths), "OpenPrefix"));

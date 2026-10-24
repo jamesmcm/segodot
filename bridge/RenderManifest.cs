@@ -66,6 +66,23 @@ namespace Segodot.Bridge
                     "sheet", river.UseSheet ? Big(BitmapStore.GetFileName(river.SheetSpriteID)) : ""));
             }
             var sheetCells = new List<object>();
+            var fonts = new Dictionary<string, object>();
+            foreach (var field in typeof(GameClass).GetFields(System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public))
+                if (field.FieldType == typeof(System.Drawing.Font))
+                {
+                    var font = field.GetValue(game) as System.Drawing.Font;
+                    if (font != null) fonts[field.Name] = GameAdapter.Obj("family", font.Name, "size", font.Size,
+                        "unit", font.Unit.ToString(), "bold", font.Bold, "italic", font.Italic);
+                }
+            var arrowCells = new List<object>();
+            for (int towardDestination = -1; towardDestination < 6; towardDestination++)
+                for (int towardOrigin = -1; towardOrigin < 6; towardOrigin++)
+                {
+                    var directions = new int[6];
+                    if (towardOrigin >= 0) directions[towardOrigin] = 1;
+                    if (towardDestination >= 0) directions[towardDestination] = 2;
+                    arrowCells.Add(game.ARROW64[directions[0], directions[1], directions[2], directions[3], directions[4], directions[5]]);
+                }
             for (int mask = 0; mask < 64; mask++)
             {
                 int index = game.SPRITE64[mask & 1, (mask >> 1) & 1, (mask >> 2) & 1,
@@ -75,6 +92,10 @@ namespace Segodot.Bridge
             return GameAdapter.Obj("context", Workspace.Context(game), "graphics_revision", Workspace.GraphicsRevision,
                 "renderer", "godot-terrain-v2", "terrains", terrains, "effects", effects,
                 "roads", roads, "rivers", rivers, "sheet_cells", sheetCells,
+                "arrow_sheet", Big(BitmapStore.GetFileName(game.ARROWSHEET)), "arrow_cells", arrowCells,
+                "movement_shades", new[] { Big(BitmapStore.GetFileName(game.WHITEHEXTRANS)),
+                    Big(BitmapStore.GetFileName(game.WHITEHEXTRANS2)), Big(BitmapStore.GetFileName(game.WHITEHEXTRANS3)) },
+                "fonts", fonts,
                 "texture_period", new[] { 848, 768 }, "texture_offset", new[] { 42, 48 },
                 "hex_size", new[] { 128, 96 }, "column_step", 106,
                 "limitations", new[] { "Terrain transitions, height shading and original unit counters remain incomplete." });
