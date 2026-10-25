@@ -10,7 +10,7 @@ namespace Segodot.Bridge
         internal const string SupportedVersion = "1.0.9669.24910";
         internal const string SupportedHash = "50a932e6f9f097452f2cdbc6bb5d22eb03263d469daf814553800cb42e855cd7";
         internal static readonly string[] Commands = { "get_native_ui", "native_action", "get_render_manifest", "get_live_reports", "get_audio_events", "get_ui_events", "get_runtime_info", "get_world_summary", "get_snapshot", "get_hex_details",
-            "get_native_history", "get_ui_frame", "get_map_tiles", "get_map_counters", "get_systems", "get_operation", "load_save", "get_cinematic_frame",
+            "get_native_history", "get_map_preview", "get_ui_frame", "get_map_tiles", "get_map_counters", "get_systems", "get_operation", "load_save", "get_cinematic_frame",
             "ui_input", "open_system", "select_unit", "move_unit", "get_dialog", "dialog_action", "resize_canvas", "set_audio" };
         private static long sequence;
 
@@ -50,6 +50,7 @@ namespace Segodot.Bridge
         {
             string command = Convert.ToString(request["command"]);
             if (command == "get_native_ui") return NativeUi.Get(game, form);
+            if (command == "get_map_preview") return NativePreview.Get(game, form);
             if (command == "get_render_manifest") return RenderManifest.Get(game, form);
             if (command == "get_live_reports") return ReportFeed.Query(request);
             if (command == "get_runtime_info")

@@ -12,6 +12,15 @@ namespace Segodot.Bridge
         private static readonly object gate = new object();
         private static readonly List<Dictionary<string, object>> events = new List<Dictionary<string, object>>();
         private static long sequence;
+        private static string progressTitle = "", progressDetail = "";
+        internal static void Progress(string title, string detail)
+        {
+            lock (gate) { progressTitle = title ?? ""; progressDetail = detail ?? ""; }
+        }
+        internal static void ClearProgress()
+        {
+            lock (gate) { progressTitle = ""; progressDetail = ""; }
+        }
 
         internal static void Publish(string kind)
         {
@@ -34,6 +43,7 @@ namespace Segodot.Bridge
                 Int64.TryParse(Convert.ToString(value), out after);
             var selected = new List<object>();
             long latest = 0;
+            object progress;
             lock (gate)
             {
                 latest = sequence;
@@ -46,8 +56,10 @@ namespace Segodot.Bridge
                     selected.Insert(0, new Dictionary<string, object>(events[i]));
                 }
                 events.Clear();
+                progress = GameAdapter.Obj("active", progressTitle.Length > 0 || progressDetail.Length > 0,
+                    "title", progressTitle, "detail", progressDetail);
             }
-            return GameAdapter.Obj("events", selected, "latest", latest);
+            return GameAdapter.Obj("events", selected, "latest", latest, "progress", progress);
         }
     }
 }

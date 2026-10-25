@@ -52,6 +52,12 @@ def stage_game(source, runtime):
     return destination
 
 
+def host_failure(runtime, code):
+    path = runtime / "game-launch.log"
+    details = "\n".join(path.read_text(errors="replace").splitlines()[-20:]) if path.exists() else ""
+    return f"Library host exited (status {code}). See {path}" + (f"\n{details}" if details else "")
+
+
 def run(args):
     from launch import clone
     runtime = args.runtime_dir.expanduser().resolve()
@@ -137,7 +143,7 @@ def run(args):
             deadline = time.monotonic() + 90
             while time.monotonic() < deadline:
                 if host.poll() is not None:
-                    raise RuntimeError(f"Library host exited. See {runtime / 'game-launch.log'}")
+                    raise SystemExit(host_failure(runtime, host.returncode))
                 try:
                     with socket.create_connection(("127.0.0.1", args.port), timeout=0.2):
                         break
@@ -168,7 +174,7 @@ def run(args):
             while host.poll() is None and (frontend is None or frontend.poll() is None) and (xvfb is None or xvfb.poll() is None):
                 time.sleep(0.5)
             if host.poll() not in (None, 0):
-                raise RuntimeError(f"Library host failed. See {runtime / 'game-launch.log'}")
+                raise SystemExit(host_failure(runtime, host.returncode))
         except KeyboardInterrupt:
             pass
         finally:

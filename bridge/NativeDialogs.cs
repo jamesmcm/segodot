@@ -1,7 +1,9 @@
 using System;
 using System.Collections.Generic;
+using System.Drawing;
 using System.Reflection;
 using System.IO;
+using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Windows.Forms;
 using HarmonyLib;
@@ -18,6 +20,8 @@ namespace Segodot.Bridge
         private static Form currentForm;
         private static string currentFormId;
         private static readonly Dictionary<string, Control> controls = new Dictionary<string, Control>();
+        private sealed class ColorValue { internal Color Color = Color.White; }
+        private static readonly ConditionalWeakTable<ColorDialog, ColorValue> colors = new ConditionalWeakTable<ColorDialog, ColorValue>();
         internal static bool HasActive
         {
             get
@@ -95,7 +99,8 @@ namespace Segodot.Bridge
                 foreach (Dictionary<string, object> b in allowed) if ((string)b["id"] == button) found = true;
                 if (!found) throw new BridgeError("invalid_argument", "Unknown dialog button.");
                 object text;
-                bool textResult = active["kind"].ToString() == "input" || active["kind"].ToString() == "file" || active["kind"].ToString() == "choice";
+                bool textResult = active["kind"].ToString() == "input" || active["kind"].ToString() == "file"
+                    || active["kind"].ToString() == "choice" || active["kind"].ToString() == "color";
                 answer = textResult ? button == "1" && request.TryGetValue("text", out text) && text is string ? (string)text : "" : button;
                 return GameAdapter.Obj("status", "answered");
             }
@@ -139,6 +144,72 @@ namespace Segodot.Bridge
                 "default_button", ((Dictionary<string, object>)buttons[Math.Min(buttons.Count - 1, ((int)style & 0x300) >> 8)])["id"]);
             answer = null;
             return Wait(input);
+        }
+
+        internal static bool ChooseColor(ColorDialog dialog)
+        {
+            var current = ColorOf(dialog);
+            active = GameAdapter.Obj("active", true, "dialog_id", Guid.NewGuid().ToString("N"),
+                "kind", "color", "title", "Choose colour",
+                "color", new[] { current.R, current.G, current.B },
+                "buttons", new List<object> { GameAdapter.Obj("id", "1", "text", "Select"), GameAdapter.Obj("id", "2", "text", "Cancel") });
+            answer = null;
+            string value = Wait(true);
+            if (String.IsNullOrEmpty(value)) return false;
+            int red, green, blue;
+            if (!ParseColor(value, out red, out green, out blue)) return false;
+            ColorOf(dialog, Color.FromArgb(255, red, green, blue));
+            return true;
+        }
+
+        internal static Color ColorOf(ColorDialog dialog)
+        {
+            ColorValue value;
+            if (dialog == null) return Color.White;
+            return colors.TryGetValue(dialog, out value) ? value.Color : Color.White;
+        }
+
+        internal static Color ColorOf(ColorDialog dialog, Color? set)
+        {
+            var value = colors.GetValue(dialog, _ => new ColorValue());
+            if (set.HasValue) value.Color = set.Value;
+            return value.Color;
+        }
+
+        // ColorDialog's WinForms implementation owns a real Control tree. The windowless
+        // host never initializes it, so Color is stored beside the uninitialized shell.
+        internal static bool ColorGetPrefix(ColorDialog __instance, ref Color __result)
+        {
+            __result = ColorOf(__instance);
+            return false;
+        }
+
+        internal static bool ColorSetPrefix(ColorDialog __instance, Color value)
+        {
+            ColorOf(__instance, value);
+            return false;
+        }
+
+        private static bool ParseColor(string value, out int red, out int green, out int blue)
+        {
+            red = green = blue = 0;
+            value = value.Trim().TrimStart('#');
+            if (value.Length == 6 || value.Length == 8)
+            {
+                if (value.Length == 8) value = value.Substring(2);
+                int packed;
+                if (Int32.TryParse(value, System.Globalization.NumberStyles.HexNumber,
+                    System.Globalization.CultureInfo.InvariantCulture, out packed))
+                {
+                    red = (packed >> 16) & 255; green = (packed >> 8) & 255; blue = packed & 255;
+                    return true;
+                }
+                return false;
+            }
+            string[] parts = value.Split(new[] { ',', ';', ' ' }, StringSplitOptions.RemoveEmptyEntries);
+            if (parts.Length != 3) return false;
+            return Int32.TryParse(parts[0], out red) && Int32.TryParse(parts[1], out green) && Int32.TryParse(parts[2], out blue)
+                && red >= 0 && red <= 255 && green >= 0 && green <= 255 && blue >= 0 && blue <= 255;
         }
 
         internal static string Choose(string title, string prompt, List<object> choices)

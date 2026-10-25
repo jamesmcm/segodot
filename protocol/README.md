@@ -13,12 +13,12 @@ Hello returns protocol, exact game assembly version, capabilities, and actual `r
 | `get_world_summary` | none | Readiness, round, active regime, screen, map metadata; during loading, loading status |
 | `get_snapshot` | Optional `map` | Filtered map, discovered regime colours, current player's formations and visible contact positions, context and graphics revision |
 | `get_hex_details` | `x`, `y`, optional `map` | One filtered hex and own formations |
-| `get_render_manifest` | none; idle human map required | Installed source terrain/road/river paths, terrain ordering/overrides, sprite mask-to-sheet lookup, planet color rules, texture tiling and hex geometry; no Mono raster data |
+| `get_render_manifest` | none; idle human map or planet setup required | Installed source terrain/road/river paths, terrain ordering/overrides, sprite mask-to-sheet lookup, planet color rules, texture tiling and hex geometry; no Mono raster data |
 | `get_live_reports` | Optional `epoch`, `after` sequence | Immutable completed battle summaries for the human observer; available during AI work; `epoch`, `latest`, `oldest`, `retained_limit` and ordered `reports` |
 | `get_audio_events` | Optional `after` sequence and `epoch` | Captured original `SoundMod` calls (`effect`, `music`, `stop_music`, `stop_effect`, `stop_all`) with relative asset path, volume and `emitted_at_ms`; served on the socket thread. Epochs distinguish save reloads from out-of-order polls |
 | `get_cinematic_frame` | optional `last_frame_id`, `raw_rgba` | On cinematics/history/turn screens, returns `frame_id`, dimensions, screen class and a PNG. Matching pixel content and screen/context return `unchanged: true` without PNG encoding or transfer. Native static pages also reuse the composition until the original controller requests a repaint. Native local clients can request `raw_rgba: true` to receive an `rgba_path` below the configured asset directory, containing exactly `width * height * 4` RGBA8 bytes; two alternating files bound storage. Animated history/progress screens still repaint. In native mode the fallback is an opaque composed screen with transparent native interaction regions above it; UI art/text is not drawn a second time. Ordinary map/UI presentation remains semantic. |
 | `hover_hex` | `x`, `y` | Runs the original map hover/pathfinding controller and returns its movement preview (`path`, `move_path`, `group_paths`, `active`, `order_type`, `mouse_over`, `cost`). Presentation-only; no operation ID. Negative coordinates clear the preview. |
-| `get_ui_events` | Optional `after` sequence | Actions requested by the SEGODOT tab in the original Preferences screen (`load_save`, `reflow`, `fullscreen`, `native_map`, `strategic_map`, `minimap`, `battle_reports`, `music`, `refresh`, `reconnect`, `snapshot`). Actions are consumed by the query so a restarted frontend cannot replay a toggle. |
+| `get_ui_events` | Optional `after` sequence | Actions requested by the SEGODOT tab in the original Preferences screen (`load_save`, `reflow`, `fullscreen`, `native_map`, `strategic_map`, `minimap`, `battle_reports`, `music`, `refresh`, `reconnect`, `snapshot`). Actions are consumed by the query so a restarted frontend cannot replay a toggle. Also returns current `progress: {active,title,detail}` for native planet generation and initial-turn preparation; progress is retained between polls and served directly on the socket thread. |
 | `get_runtime_info` | none | Diagnostic backend, owned DLC flags, Vidcom count, fonts and terrain-cache hashes; relatively expensive, not an interactive polling command |
 | `get_ui_frame` | Optional `last_frame_id` | Frame metadata, dimensions, frame ID, context, screen, controls, systems, busy/writable flags. With `frame_path` configured, `shared: true` and no PNG; read pixels from the shared mailbox. Without it, the legacy base64 PNG is returned and omitted when the ID is unchanged. |
 | `get_map_tiles` | `context`, `map`, `hexes: [{x,y}, ...]` (1–32) | Original 128×96 hex graphics in an 8-column PNG atlas; `tiles` lists coordinates/rectangles |
@@ -62,7 +62,7 @@ All commands below except `dialog_action` require a unique string `operation_id`
 | `select_unit` | `unit`, `map`, `origin_x`, `origin_y` | Current player's on-map formation selection |
 | `move_unit` | Same as selection plus destination `x`, `y` | Original move key/order and map-controller targeting |
 | `load_save` | `save_path` | Copy selected `.se1`, then original menu/load-worker transition |
-| `resize_canvas` | `width`, `height` | Rebuild idle original play layout; 1280×768–3840×2160 |
+| `resize_canvas` | `width`, `height` | Reflow menu or idle play layout, retaining live decision documents; 1280×768–3840×2160 |
 | `set_audio` | Optional `music`, `sound` booleans | Update `EditObj.IntroSoundOn`/`SoundOn`, persist through the original preference writer, and return the current audio state |
 | `dialog_action` | `dialog_id`, `button`, optional `text` / `values` | Answer exactly the active native dialog |
 
@@ -106,7 +106,7 @@ Errors include `unauthorized`, `protocol_mismatch`, `invalid_request`, `invalid_
 - `round` is `Data.Round`; `player_regime` is active `Data.Turn`.
 - Map width/height are counts from array lengths; original fields are inclusive upper bounds. Coordinate convention is `odd-q`: odd columns are half a hex lower. Original large hex bounds are 128×96, column advance 106, row advance 96.
 - Hex visibility is `visible`, `remembered`, or `unknown`. Unknown terrain is -1; remembered terrain/owner use original last-known accessors. Only visible hexes include settlement/roads/rivers.
-- Roads/rivers contain six indices (-1 absent), ordered N, NE, SE, S, SW, NW. Original facings are 1–6; JSON arrays are 0–5.
+- Roads/rivers contain six indices (-1 absent), ordered N, NE, SE, S, SW, NW. Original facings are 1–6; JSON arrays are 0–5. River manifest entries include `transparent`, six directional `sprites` or 64 mask-indexed `layer_sprites` for non-sheet types. Transparent types and explicit empty/Trans.bmp sprites must never draw fallback lines.
 - Unit entries cover current-player formations on the requested map, excluding templates/off-map entries. Fields include index, name, regime, x/y, is_hq, move_ap_spent, and remaining `ap` from the original calculation. No hidden enemy units are published. The full original canvas preserves the engine's visible-enemy display.
 - Regime definitions include the active player and discovered owners, with their names and colours.
 
@@ -129,6 +129,15 @@ has no image file; retain matching sprites and remove units absent from `members
 includes `asset_id`, `generation`, `rect` and `small_rect`. Clients upload changed counters once
 and share their textures among views. Proton and `--compatibility-ui` set `native_ui: false`.
 
+`get_map_preview` is the read-only generated-planet snapshot used by the explicit new-game preview
+screen. It returns `available`; when true, the payload is a protocol 1 `snapshot` with
+`preview: true`, `read_only: true`, original shroud-filtered hexes, no units/contacts, and the
+ordinary `map`/`terrains`/`regimes` collections. Outside `RandomScreenClass2`, it returns
+`available: false` and no grid. Clients may display it in an explicit preview window or after closing the setup tab, must hide it behind the open setup panel, and must never route preview clicks to order controllers. `shroud`, `fog_of_war`, and `shrouded` describe the original visibility settings; a round-zero shrouded map contains only unknown hexes and no hidden terrain, names, ownership or location data. `get_native_ui.setup_view_mode` is 101 while setup is open and 0 after its RANDOM close tab is clicked; the top RANDOM tab reopens setup.
+Visible hexes include normal `map_sprites` and optional `generation_labels: [{text,type,row}]`
+from the original generation scripts. `camera` and `layers` retain the original map-page zoom,
+position, labels, grid and regime-colouring settings. Shrouded hexes omit these details.
+
 `get_native_ui` returns `native`, `context`, `graphics_revision`, `state_id`, `screen`,
 `canvas`, `ready`, `busy`, `writable`, `order_type`, `order_target_button`, `hud`, `music`,
 `audio`, `panels` and `rendering`. `canvas` is the original logical screen size; panel and
@@ -139,7 +148,13 @@ and `volume2` preferences. `hud.layers` mirrors the original map-layer switches 
 left/right order preference.
 
 Each panel has an original layout `position`, `size`, window `order`, `kind` (`window` or
-`screen`), retained drawing commands in `texts`, and `controls`. Drawing commands contain
+`screen`), retained drawing commands in `texts`, and `controls`. A cinematic screen's UDS
+window is marked `duplicate: true` because the same paper/text is already in the screen's
+semantic commands; clients should skip its backdrop while still creating its controls. A
+button with `native_button: true` cannot be composed by the original renderer on the current
+fallback page (notably `screen:continue`) and must be drawn by the client. A screen panel with
+`composed_fallback: true` omits redundant `texts` because `get_cinematic_frame` supplies that
+artwork; its window panels remain semantic. Drawing commands contain
 text/font metadata (including the width measured by the original renderer), simple coloured
 shapes, or a relative `image_path` and source/destination rectangles. These are semantic drawing
 instructions. Composed portraits and flags that exist only as temporary bitmaps are cached as

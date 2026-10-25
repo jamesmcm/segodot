@@ -229,6 +229,58 @@ func run() -> void:
 	pixels = await rendered()
 	near(pixels.get_pixel(100,100),Color.DARK_RED,"HUD panels occlude counters instead of counters escaping above the UI")
 	hud_panel.free()
+	# Transparent river types are original height/canyon metadata, not missing
+	# artwork. They must not become blue fallback spokes, including in a mixed hex.
+	map.layers = {"grid":false,"labels":false,"units":false}
+	map.zoom = 1.0
+	map.pan = Vector2(100,100)
+	map._update_camera()
+	map.assets.edges["rivers"] = {4:{"transparent":true,"texture":null}}
+	for hex: Dictionary in map.world.hexes.values(): hex["rivers"] = [-1,-1,-1,-1,-1,-1]
+	map._rebuild_overlays()
+	var without_rivers: Image = await rendered()
+	map.world.hexes[Vector2i.ZERO]["rivers"] = [4,4,4,4,4,4]
+	map._rebuild_overlays()
+	pixels = await rendered()
+	check(pixels.get_data() == without_rivers.get_data(),"Transparent rivers do not draw fallback spokes")
+	var river_image := Image.create(128,96,false,Image.FORMAT_RGBA8)
+	river_image.fill(Color.CYAN)
+	map.assets.edges.rivers[0] = {"transparent":false,"texture":ImageTexture.create_from_image(river_image),"category":-1}
+	map.world.hexes[Vector2i.ZERO].rivers = [0,-1,-1,-1,-1,-1]
+	map._rebuild_overlays()
+	var visible_river: Image = await rendered()
+	near(visible_river.get_pixel(100,80),Color.CYAN,"Visible rivers retain source artwork")
+	map.world.hexes[Vector2i.ZERO].rivers = [0,4,4,-1,-1,-1]
+	map._rebuild_overlays()
+	pixels = await rendered()
+	check(pixels.get_data() == visible_river.get_data(),"Transparent metadata cannot replace a neighboring visible river with fallback lines")
+	# Real dry-world edges use six explicit Trans.bmp sprites and are not marked
+	# Transparent in the scenario. Empty source sprites must also suppress fallback.
+	map.assets.edges.rivers[5] = {"transparent":false,"texture":null,"sprites":[null,null,null,null,null,null]}
+	map.world.hexes[Vector2i.ZERO].rivers = [0,5,5,-1,-1,-1]
+	map._rebuild_overlays()
+	pixels = await rendered()
+	check(pixels.get_data() == visible_river.get_data(),"Explicit empty river sprites never draw blue spokes or degrade adjacent river artwork")
+	map.world.hexes[Vector2i.ZERO].rivers = [5,5,5,5,5,5]
+	map._rebuild_overlays()
+	pixels = await rendered()
+	check(pixels.get_data() == without_rivers.get_data(),"A dry-world hex with only empty river sprites stays unchanged")
+	map.assets.edges.rivers[0] = {"transparent":false,"texture":null,"sprites":[ImageTexture.create_from_image(river_image),null,null,null,null,null]}
+	map.world.hexes[Vector2i.ZERO].rivers = [0,5,5,-1,-1,-1]
+	map._rebuild_overlays()
+	pixels = await rendered()
+	check(pixels.get_data() == visible_river.get_data(),"Non-sheet directional river sprites retain source pixels beside empty edges")
+	var snake_image := Image.create(512,96,false,Image.FORMAT_RGBA8)
+	for index in range(4): snake_image.fill_rect(Rect2i(index*128,0,128,96),[Color.RED,Color.GREEN,Color.BLUE,Color.CYAN][index])
+	map.assets.edges.rivers[0] = {"transparent":false,"texture":null,"sprites":[ImageTexture.create_from_image(snake_image),null,null,null,null,null],"snake_mode":true}
+	map.world.hexes[Vector2i.ZERO].rivers = [0,-1,-1,-1,-1,-1]
+	map._rebuild_overlays()
+	pixels = await rendered()
+	near(pixels.get_pixel(100,80),Color.CYAN,"Isolated cliff edges use the original snake sprite variant")
+	map.world.hexes[Vector2i.ZERO].rivers = [0,0,-1,-1,-1,0]
+	map._rebuild_overlays()
+	pixels = await rendered()
+	near(pixels.get_pixel(100,80),Color.RED,"Connected cliff edges use the matching original snake sprite variant")
 	# Source image colour transforms are native, ordered, and include alpha and offsets.
 	backdrop = ColorRect.new()
 	backdrop.size = Vector2(500,350)

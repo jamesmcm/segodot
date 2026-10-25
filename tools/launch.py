@@ -195,10 +195,11 @@ def main():
                     raise RuntimeError("Xvfb did not start; see .local/xvfb.log")
                 display = ":" + number
             env = dict(os.environ, DISPLAY=display, STEAM_COMPAT_CLIENT_INSTALL_PATH=str(args.steam_dir),
-                       STEAM_COMPAT_DATA_PATH=str(LOCAL / "compatdata"), WINEDEBUG="-all")
+                       STEAM_COMPAT_DATA_PATH=str(LOCAL / "compatdata"), WINEDEBUG="-all",
+                       SteamAppId="1154840", SteamGameId="1154840")
             env.pop("WAYLAND_DISPLAY", None)
             game = spawn([str(args.proton), "run", str(LOCAL / "game/ShadowEmpireHarmony.exe")],
-                         "game-launch.log", env=env)
+                         "game-launch.log", env=env, cwd=LOCAL / "game")
             display_label = "Current X display" if args.current_display else "Private X display"
             print(f"{display_label}: {display}. Logs: .local/game-launch.log and .local/godot-live.log", flush=True)
             # Wait for the plugin before starting the frontend, whose connection can then authenticate.

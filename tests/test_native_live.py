@@ -72,6 +72,23 @@ class NativeTests(unittest.TestCase):
             self.assertTrue(snapshot["units"])
             self.assertTrue(any(u.get("sprite_path", "").endswith(".png") for u in snapshot["units"]))
 
+    def test_map_preview_is_scoped_to_planet_setup(self):
+        preview = self.client.request("get_map_preview")
+        if self.ui["screen"] == "RandomScreenClass2":
+            self.assertTrue(preview["available"])
+            self.assertTrue(preview["preview"])
+            self.assertTrue(preview["read_only"])
+            self.assertEqual(len(preview["hexes"]), preview["map"]["width"] * preview["map"]["height"])
+            self.assertEqual(preview["units"], [])
+            self.assertEqual(preview["contacts"], [])
+            if preview.get("shrouded"):
+                self.assertTrue(all(h["visibility"]=="unknown" and h["terrain"]==-1 for h in preview["hexes"]))
+                self.assertTrue(all(not ({"name","location","roads","rivers","small_label"}&h.keys()) for h in preview["hexes"]))
+                self.assertEqual(preview["regimes"],[])
+        else:
+            self.assertFalse(preview["available"])
+            self.assertNotIn("hexes", preview)
+
     def test_descriptors_stay_stable_without_input(self):
         again = self.client.request("get_native_ui")
         self.assertEqual(self.ui["state_id"], again["state_id"])
@@ -127,6 +144,36 @@ class NativeTests(unittest.TestCase):
         world=self.client.request("get_snapshot")
         fresh=self.client.request("get_map_counters",context=world["context"],graphics_revision=world["graphics_revision"],raw_rgba=True)
         self.assertEqual((Path(config["asset_dir"])/fresh["rgba_path"]).read_bytes(),original)
+
+    def test_reports_keep_original_list_art_and_fonts_after_selection(self):
+        self.writable_map()
+        current = self.client.request("get_native_ui")
+        ui = self.action(kind="click", target=self.find("REP.",current)["id"])["ui"]
+        def report_list(state):
+            return next(c for c in self.controls(state, panel="TabManagementWindowClass2")
+                        if c["source"] == "ListSubPartClass")
+        listing = report_list(ui)
+        def fonts(control):
+            return {(run.get("font_family"), run.get("font_px"), run.get("bold"))
+                    for run in control.get("art", []) if run.get("text")}
+        original = fonts(listing)
+        self.assertTrue(original, "Reports must export original list drawing commands")
+        available = {row["text"] for row in listing["rows"]}
+        # Available reports depend on scenario version and advanced-politics settings.
+        titles = [title for title in ("Empire Budget", "Political System Report", "Empire Dashboard") if title in available]
+        for row in listing["rows"]:
+            if len(titles)>=3: break
+            if not row["text"].startswith("---") and row["text"] not in titles: titles.append(row["text"])
+        self.assertGreaterEqual(len(titles), 2)
+        for title in titles + titles[:1]:
+            listing = report_list(self.client.request("get_native_ui"))
+            row = next(row["row"] for row in listing["rows"] if row["text"] == title)
+            ui = self.action(kind="select", target=listing["id"], row=row)["ui"]
+            after = report_list(ui)
+            self.assertEqual(fonts(after), original,
+                             "Selecting a report cannot replace its navigation font or drop its art")
+            self.assertTrue(any(run.get("text")==title for run in after["art"]),
+                            "The selected report must retain its original painted label")
 
     def test_list_scrolling_preserves_selection_and_world(self):
         self.writable_map()
@@ -235,7 +282,7 @@ class NativeTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "invalid_argument"):
             self.action(kind="click", target=region["id"], offset_x=region["rect"][2], offset_y=10)
         ui = self.action(kind="click", target=region["id"], offset_x=region["rect"][2] // 3, offset_y=region["rect"][3] // 2)["ui"]
-        regimes = next(c for c in panel["controls"] if c["type"] == "list")
+        regimes = next(c for c in self.controls(ui, "TabSMapWindowClass2") if c["type"] == "list")
         row = regimes["rows"][-1]
         ui = self.action(kind="select", target=regimes["id"], row=row["row"])["ui"]
         for tab in ("Click to select a Zone", "Click to select a specific Stat"):

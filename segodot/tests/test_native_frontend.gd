@@ -329,6 +329,82 @@ func run() -> void:
 	history["frame_id"] = "history:1"
 	app._accept_history(history)
 	check(app.map_view.pan.is_equal_approx(history_pan+Vector2(10,20)), "History does not reset local panning when the source camera is unchanged")
+	# Composed fallback pages cannot rasterize native UDS paper/buttons. Their windows
+	# must stay semantic, and Continue must remain a visible native control.
+	var fallback := management.duplicate(true)
+	fallback["screen"] = "DynamicCinematicsScreenClass"
+	fallback["native_cinematic"] = false
+	fallback["panels"] = [
+		{"name":"DynamicCinematicsScreenClass","order":-1,"kind":"screen","position":[0,0],"size":[1920,1080],"texts":[],"controls":[
+			{"id":"screen:continue","type":"button","label":"Continue","source":"screen_hit","native_button":true,"enabled":true,"rect":[1,1040,100,30]}]},
+		{"name":"WindowClass","order":0,"kind":"window","position":[320,800],"size":[1280,240],"texts":[],"duplicate":true,"controls":[]},
+	]
+	app._accept_ui(fallback)
+	var screen_panel: Control = app.hud.panel_nodes["DynamicCinematicsScreenClass:-1"]
+	var continue_holder: Control = screen_panel.get_child(0).get_child(0)
+	check(continue_holder.get_meta("native_visible",false) and is_equal_approx(continue_holder.modulate.a,1.0),"Fallback Continue stays visible")
+	check(continue_holder.get_child(0) is Button and continue_holder.get_child(0).text == "Continue","Fallback Continue renders a native label")
+	var window_panel: Control = app.hud.panel_nodes["WindowClass:0"]
+	check(window_panel.get_child_count() == 1 and window_panel.get_child(0) is Control,"Semantic UDS window is not hidden on a composed fallback page")
+	# Original progress messages remain visible while generation owns the dispatcher,
+	# and the blocking overlay prevents duplicate generation/keyboard requests.
+	app.generation_action_pending = true
+	app._accept_generation_progress({"active":true,"title":"Geology","detail":"Calculating rivers"})
+	check(app.generation_overlay.visible and app.generation_title.text=="Geology" and app.generation_detail.text=="Calculating rivers","Original generation progress reaches the native UI")
+	var progress_actions: int = app.actions.size()
+	app._action({"kind":"key","key":13,"pressed":true})
+	check(app.actions.size()==progress_actions,"Generation cannot queue duplicate input behind the original controller")
+	app._response("native_action",{})
+	check(not app.generation_action_pending and not app.generation_overlay.visible,"Completing generation removes its progress overlay")
+	app.world=null
+	app.screen="GameLoopScreenClass2"
+	app.ui={"busy":true}
+	app._screen_entered("GameLoopScreenClass2")
+	check(not app.cinematic.visible and app.cinematic.texture==null and app.cinematic_frame_id.is_empty(),"First-turn preparation clears the previous story scene")
+	app._accept_generation_progress({"active":true,"title":"Preparing first turn…","detail":"Generating leaders"})
+	check(app.generation_overlay.visible,"Initial-turn preparation keeps progress visible until the worker finishes")
+	app.ui={"busy":false}
+	app._finish_generation()
+	# Setup keeps all terrain out of the background. Preview responses only feed
+	# the explicit, read-only preview window and cannot reopen it after closing.
+	var preview := data.duplicate(true)
+	preview["available"] = true
+	preview["preview"] = true
+	preview["source"] = "preview"
+	preview["read_only"] = true
+	preview["selected_unit"] = -1
+	preview["units"] = []
+	preview["contacts"] = []
+	preview["player_regime"] = 0
+	app.screen = "RandomScreenClass2"
+	app._screen_entered("RandomScreenClass2")
+	app._accept_preview(preview)
+	check(app.world == null and not app.map_view.visible and app.preview_map.world == null,"Setup does not load a map before Preview is requested")
+	app._open_map_preview()
+	app._accept_preview(preview)
+	check(app.preview_active and app.preview_window.visible and not app.preview_map.gameplay_input,"Preview button opens a read-only planet window")
+	check(app.world == null and not app.map_view.visible and app.preview_map.world != null,"Preview never becomes the setup background")
+	var escape_preview := InputEventKey.new()
+	escape_preview.keycode = KEY_ESCAPE
+	escape_preview.pressed = true
+	var preview_actions: int = app.actions.size()
+	app._unhandled_input(escape_preview)
+	check(app.actions.size()==preview_actions,"Escape closes Preview without invoking the setup controller")
+	app._accept_preview(preview)
+	check(not app.preview_window.visible and app.preview_map.world == null,"Late preview responses cannot reopen a closed preview")
+	app._sync_setup_preview({"setup_view_mode":0})
+	preview["shrouded"] = true
+	app._accept_preview(preview)
+	check(app.preview_inline_active and app.map_view.visible and not app.map_view.gameplay_input,"Closing RANDOM explicitly opens the read-only map page")
+	check(app.inline_shroud.visible,"A shrouded map page explains why terrain is hidden")
+	app._sync_setup_preview({"setup_view_mode":101})
+	check(not app.map_view.visible and app.map_view.world==null and not app.inline_shroud.visible,"Reopening RANDOM clears the map behind setup")
+	app._open_map_preview()
+	app._accept_preview(preview)
+	check(app.preview_shroud.visible,"The separate preview also describes the original shroud")
+	app.screen = "FirstScreenClass2"
+	app._screen_entered("FirstScreenClass2")
+	check(app.world == null and not app.map_view.visible and not app.preview_window.visible,"Returning to the menu clears both map views")
 	app.queue_free()
 	for i in range(3): await process_frame
 	print("Native frontend checks: ", "PASS" if errors==0 else "FAIL")

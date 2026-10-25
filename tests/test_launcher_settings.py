@@ -55,4 +55,14 @@ class GameStagingTests(unittest.TestCase):
             stage_game(second,runtime)
             self.assertEqual(len(list(runtime.glob('game.previous-*'))),1)
 
+class HostStartupErrorsTests(unittest.TestCase):
+    def test_startup_failure_includes_host_diagnostic(self):
+        from library_session import host_failure
+        with tempfile.TemporaryDirectory() as directory:
+            runtime = Path(directory)
+            path = runtime/'game-launch.log'
+            path.write_text('System.InvalidOperationException: Missing dependency\n')
+            self.assertIn('Missing dependency',host_failure(runtime,1))
+            self.assertIn(str(path),host_failure(runtime,1))
+
 if __name__=='__main__': unittest.main()

@@ -21,6 +21,7 @@ var selected_unit := -1
 var dragging := false
 var corners := PackedVector2Array()
 var font: Font
+var generation_font: SystemFont
 var tiles: Dictionary = {}
 var graphics_revision := ""
 var coordinate_groups: Dictionary = {}
@@ -75,6 +76,9 @@ func _ready() -> void:
 	focus_mode = Control.FOCUS_ALL
 	focus_exited.connect(func(): navigation_keys.clear())
 	font = ThemeDB.fallback_font
+	generation_font = SystemFont.new()
+	generation_font.font_names = PackedStringArray(["Courier New", "Liberation Mono", "monospace"])
+	generation_font.font_weight = 700
 	corners = PackedVector2Array([Vector2(64, 0), Vector2(42, 48), Vector2(-42, 48), Vector2(-64, 0), Vector2(-42, -48), Vector2(42, -48)])
 	texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
 	resized.connect(_frame_if_possible)

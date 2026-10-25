@@ -31,7 +31,13 @@ internal static class HostSteam
         IntPtr library = dlopen(path, 2);
         if (library == IntPtr.Zero) throw new InvalidOperationException("Could not load native Steam API: " + path);
         var init = Function<Init>(library, "SteamAPI_Init");
-        if (!init()) throw new InvalidOperationException("Native Steam initialization failed. Start Steam and sign into the account owning Shadow Empire.");
+        if (!init())
+        {
+            // Native Steam is optional for the base game, just as when no API library
+            // was found. Do not infer ownership or bypass the game's DLC save checks.
+            Console.WriteLine("steam=unavailable (Steam is not running or cannot be reached; DLC remains disabled). Start Steam to enable owned DLC.");
+            return;
+        }
         try
         {
             IntPtr apps = Function<Interface>(library, "SteamAPI_SteamApps_v008")();

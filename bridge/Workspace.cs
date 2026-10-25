@@ -251,24 +251,11 @@ namespace Segodot.Bridge
                     int width = I(request, "width"), height = I(request, "height");
                     if (width < 1280 || height < 768 || width > 3840 || height > 2160)
                         throw new BridgeError("invalid_argument", "Canvas must be between 1280x768 and 3840x2160.");
-                    if (!GameAdapter.Ready(game, form) || game.EditObj.OrderType != 0)
-                        throw new BridgeError("not_ready", "Canvas reflow requires the idle map with no active order.");
+                    bool menu = form.Screeny is FirstScreenClass2;
+                    if ((!menu && !GameAdapter.Ready(game, form)) || game.EditObj.OrderType != 0)
+                        throw new BridgeError("not_ready", "Canvas reflow requires the menu or idle map with no active order.");
                     bool busy = form.Buisy; form.Buisy = true;
-                    try
-                    {
-                        int frontendCategory = -1;
-                        foreach(var window in Windows(form)) if(window is TabPrefsWindowClass2) frontendCategory = Convert.ToInt32(NativeUi.Field(window,"currentCat"));
-                        form.Screeny.Dispose();
-                        game.ScreenWidth = game.RealScreenWidth = width;
-                        game.ScreenHeight = game.RealScreenHeight = height;
-                        form.doubleSize = false;
-                        form.doubleModX = form.doubleModY = 1;
-                        if (!LibraryRuntime.Enabled) form.ClientSize = new Size(width, height);
-                        form.Screeny = new PlayScreenClass2(ref game, form);
-                        if(frontendCategory>=0) foreach(var window in Windows(form)) if(window is TabPrefsWindowClass2)
-                        { NativeUi.SetField(window,"currentCat",frontendCategory);window.DoRefresh(); }
-                        form.Screeny.FlagAllIncludingRefresh(); form.PaintScreeny();
-                    }
+                    try { NativeCanvas.Resize(game, form, width, height); }
                     finally { form.Buisy = busy; }
                     Revision++;
                     CounterSprites.PresentationRevision(Revision);

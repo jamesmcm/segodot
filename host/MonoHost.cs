@@ -186,6 +186,18 @@ internal static class MonoHost
         harmony.CreateClassProcessor(typeof(FileDialogPatch)).Patch();
         foreach (var method in typeof(CommonDialog).GetMethods(BindingFlags.Public | BindingFlags.Instance))
             if (method.Name == "ShowDialog") harmony.Patch(method, prefix: new HarmonyMethod(typeof(MonoHost), "FileDialogPrefix"));
+        // A windowless Mono host never initializes WinForms. ColorDialog's constructor
+        // reaches Control and fails before ShowDialog can be intercepted, so keep an
+        // uninitialized shell: only its Color field crosses our patched dialog boundary.
+        var colorConstructor = AccessTools.Constructor(typeof(ColorDialog), Type.EmptyTypes);
+        if (colorConstructor != null)
+            harmony.Patch(colorConstructor, prefix: new HarmonyMethod(typeof(MonoHost), "ColorDialogConstructorPrefix"));
+        var colorProperty = AccessTools.Property(typeof(ColorDialog), "Color");
+        if (colorProperty != null)
+        {
+            harmony.Patch(colorProperty.GetGetMethod(), prefix: new HarmonyMethod(typeof(NativeDialogs), "ColorGetPrefix"));
+            harmony.Patch(colorProperty.GetSetMethod(), prefix: new HarmonyMethod(typeof(NativeDialogs), "ColorSetPrefix"));
+        }
     }
 
     private static void PatchMethod(Harmony harmony, Type type, string name, string prefix, Type[] arguments = null)
@@ -263,18 +275,28 @@ internal static class MonoHost
         return result;
     }
 
+    private static bool ColorDialogConstructorPrefix() { return false; }
+
     private static bool FileDialogPrefix(CommonDialog __instance, ref DialogResult __result)
     {
+        var color = __instance as ColorDialog;
+        if (color != null)
+        {
+            __result = NativeDialogs.ChooseColor(color) ? DialogResult.OK : DialogResult.Cancel;
+            return false;
+        }
         var file = __instance as FileDialog;
         if (file == null) throw new NotSupportedException("Unported native dialog: " + __instance.GetType().Name);
         __result = NativeDialogs.ChooseFile(file) ? DialogResult.OK : DialogResult.Cancel;
         return false;
     }
 
-    private static bool ProgressPrefix(string texty, string texty2)
+    private static bool ProgressPrefix(Form1 __instance, string texty, string texty2)
     {
-        // Replaces a temporary Graphics.FromHwnd progress overlay; the engine operation remains
-        // synchronous on the dispatcher. Godot retains the previous frame until it completes.
+        // Keep the original generation progress visible while the synchronous dispatcher
+        // cannot answer layout requests. UiFeed is served directly by the TCP worker.
+        if (NativeUi.Enabled && (__instance.Screeny is RandomScreenClass2 || __instance.Screeny is GameLoopScreenClass2))
+            UiFeed.Progress(texty,texty2);
         Console.WriteLine("progress=" + texty + " " + texty2);
         return false;
     }

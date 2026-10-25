@@ -14,7 +14,8 @@ namespace Segodot.Bridge
         }
         internal static object Get(GameClass game, Form1 form)
         {
-            if (!GameAdapter.Ready(game, form) && !NativeHistory.Active(form)) throw new BridgeError("not_ready", "Load a human turn before requesting render assets.");
+            if (!GameAdapter.Ready(game, form) && !NativeHistory.Active(form) && !NativePreview.Available(game, form))
+                throw new BridgeError("not_ready", "Load a human turn before requesting render assets.");
             var terrains = new List<object>();
             for (int i = 0; i <= game.Data.LandscapeTypeCounter; i++)
             {
@@ -62,7 +63,22 @@ namespace Segodot.Bridge
             for (int i = 0; i <= game.Data.RiverTypeCounter; i++)
             {
                 var river = game.Data.RiverTypeObj[i];
-                rivers.Add(GameAdapter.Obj("index", i,
+                var sprites = new List<string>();
+                var layers = new List<string>();
+                if (!river.UseSheet && !river.Transparent)
+                {
+                    if (river.SpecialLayer)
+                        for (int mask = 0; mask < 64; mask++)
+                        {
+                            int sprite = game.SPRITE64[mask & 1, (mask >> 1) & 1, (mask >> 2) & 1,
+                                (mask >> 3) & 1, (mask >> 4) & 1, (mask >> 5) & 1];
+                            layers.Add(Big(BitmapStore.GetFileName(river.LayerSpriteID[sprite])));
+                        }
+                    else for (int facing = 0; facing < 6; facing++)
+                        sprites.Add(Big(BitmapStore.GetFileName(river.BasicSpriteID[facing])));
+                }
+                rivers.Add(GameAdapter.Obj("index", i, "transparent", river.Transparent,
+                    "sprites", sprites, "layer_sprites", layers, "snake_mode", river.snakeMode,
                     "sheet", river.UseSheet ? Big(BitmapStore.GetFileName(river.SheetSpriteID)) : ""));
             }
             var sheetCells = new List<object>();

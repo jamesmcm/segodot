@@ -10,7 +10,7 @@ This is a substantial rendering migration, with remaining compatibility work: th
 
 Requirements: Linux, Godot 4.3+ (tested with 4.7.2), Python 3.11+, Mono `mcs` with .NET Framework 4.8 reference assemblies, libgdiplus/fontconfig, an installed Steam copy of Shadow Empire, Harmony in `seharmony/`, and an implementation of Microsoft.VisualBasic.dll. The host discovers the VB runtime from installed Proton Wine-Mono files; it does not run Proton. Optional matching Windows fonts are read from an existing prefix. Xvfb and a working Proton prefix are needed for the original-game comparison backend.
 
-Steam DLC detection uses a user-installed native `libsteam_api.so`, discovered from installed native Steam games or supplied with `--steam-api PATH`. It queries actual ownership; if initialization is unavailable, DLC flags cannot be populated. No Steam library or proprietary game files are distributed here.
+Steam DLC detection uses a user-installed native `libsteam_api.so`, discovered from installed native Steam games or supplied with `--steam-api PATH`. It queries actual ownership; if Steam is not running or initialization is unavailable, the base game still launches with DLC disabled. Start Steam before launching to enable owned DLC; DLC-dependent saves retain the original ownership checks. No Steam library or proprietary game files are distributed here.
 
 ```bash
 python tools/launch.py --save "/path/to/save.se1"
@@ -60,9 +60,23 @@ terrain_icons = false
 wasd_pan = false
 ```
 
-**PREFS → SEGODOT** contains UI scale (75–200%, fitted to the window), the DasTactic terrain toggle, paths, and **Quit to desktop**. The pane scrolls vertically within the original preferences window. Terrain changes apply immediately using the mod's `GraphicsAlt` files; no installed assets are overwritten. Path changes apply on the next launch. UI scale reflows the original layout when the map has no active order. Main-map zoom stops at one world width.
+**PREFS → SEGODOT** contains UI scale (75–200%, fitted to the window), the DasTactic terrain toggle, paths, and **Quit to desktop**. The pane scrolls vertically within the original preferences window. Terrain changes apply immediately using the mod's `GraphicsAlt` files; no installed assets are overwritten. Path changes apply on the next launch. UI scale reflows the menu and idle map layout, preserving open decisions and their edited values. Main-map zoom stops at one world width.
 
 Composite decision pages use a Godot scroll viewport, original slider artwork, and individual original button/flag handlers. Zone Orders is checked through governor request, next-turn receipt, native pointer input and original confirmation. Operational-logistics colouring combines with regime colouring; zone borders and special settlement/location sprites come from original map metadata.
+
+The new-game setup screen keeps the map hidden behind the setup panel. Its bottom **RANDOM**
+tab closes the panel to show the read-only map page; the top **RANDOM** tab reopens setup.
+**Preview map…** (or **MINI / F8**) opens a separate preview. Both views respect the original
+shroud setting: before turn one, an unrevealed planet displays **Shrouded Map**. Revealed-map
+settings allow the terrain preview; fog of war continues to govern unit visibility.
+**Complete after Colonization** shows the early terrain stages and hides the map after colonization,
+as in the original. Visible previews include stage statistics and map scenery. Generation and
+initial-turn preparation display the original progress messages while input is blocked.
+On cinematic/fallback pages, native
+document windows (story text, A/B/C choices, customisation) render above the composed scene, and
+a `Continue` control is drawn when the original fallback cannot rasterize it. Regime/leader names,
+flag colours and symbols use the original controllers plus a native Godot colour picker, so the
+customisation page updates its banner and unit colours immediately.
 
 ## Controls and fidelity
 
@@ -72,7 +86,7 @@ The main map uses continuous Godot camera movement: **arrows** pan, **wheel or +
 - **F4** opens the nation-coloured strategic map, with borders and visible city/settlement labels. Its Nations toggle switches to terrain emphasis. Drag its header or resize grip; wheel zooms and middle/right drag pans. Clicking centers the main camera. Use **S.MAP** or the floating overview’s **Filters…** button for the original Regimes, Zones and Stats controls, rendered natively with their original selection and thematic overlays.
 - **F8 / Ctrl+M** toggles the expanded native minimap. Drag its title to move the window; its × button closes it. Click/left-drag inside the map navigates the camera. It includes terrain, fog, ownership, transport, settlements, formations and detected contacts. Terrain/sprites are cached into a viewport; the camera outline updates independently during navigation.
 - **Ctrl+S / Save…** opens a native file picker and invokes the original save serializer. Loading always copies the selected save before the original loader can rewrite it.
-- Management, research, leaders, blueprints, preferences and stratagem screens reuse the original window layout and painted artwork. Captionless icon buttons, lists, matrices, sliders and checkboxes remain controller-driven. Stratagem cards keep their descriptions and the target regime list selects targets through the original controller. Composed leader/unit portraits and flags are cached once and rendered by Godot. Original modal text, confirmation, choice and file prompts use Godot dialogs.
+- Management, research, leaders, blueprints, preferences and stratagem screens reuse the original window layout and painted artwork. Captionless icon buttons, lists, matrices, sliders and checkboxes remain controller-driven. Stratagem cards keep their descriptions and the target regime list selects targets through the original controller. Composed leader/unit portraits and flags are cached once and rendered by Godot. Original modal text, confirmation, choice, colour and file prompts use Godot dialogs.
 - Map-layer controls work natively: **Hide Units**, **Hide Labels**, **Show Hex Grid**, **Show Color**/regime tinting, and the five logistics overlays all update the Godot map. Visible enemy contacts use the original recon-limited counters, including unidentified “?” contacts; ownership borders are drawn from the fog-filtered snapshot.
 - **F4** toggles the native strategic map; **Esc** closes it. **MINI** and **F8** toggle the minimap. The minimap sits above the bottom panel, not over the right-hand controls.
 - Hovering a destination during a movement/group-order shows the original pathfinding preview as arrows in Godot, with the original AP cost in the order bar.
@@ -143,6 +157,14 @@ python -m unittest discover -s tests -p test_native_tables.py
 python -m unittest discover -s tests -p test_native_delta.py
 # Fresh disposable menu host (no --save); add --quit-menu to check Quit:
 godot --path segodot --script res://tests/test_native_menu.gd -- \
+  --managed-engine --connection "$PWD/.local/connection.json"
+# Full mouse-driven creation through the first playable turn; requires a fresh disposable menu host:
+xvfb-run -a -s "-screen 0 1920x1080x24" godot --path segodot --script res://tests/test_new_game_flow.gd -- \
+  --managed-engine --connection "$PWD/.local/connection.json"
+# Generated planet setup, then an opening decision on a disposable host:
+xvfb-run -a godot --path segodot --script res://tests/test_native_preview.gd -- \
+  --managed-engine --connection "$PWD/.local/connection.json"
+xvfb-run -a -s "-screen 0 3840x1600x24" godot --path segodot --script res://tests/test_native_start.gd -- \
   --managed-engine --connection "$PWD/.local/connection.json"
 # Pending Zone Orders on a disposable save; --confirm-orders executes its decision:
 godot --path segodot --script res://tests/test_native_decision.gd -- \

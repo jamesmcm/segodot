@@ -57,6 +57,15 @@ var cinematic_frame_id := ""
 var history_frame_id := ""
 var history_camera: Array = []
 var dialog_answer: Dictionary = {}
+var screen := ""
+var preview_active := false
+var preview_inline_active := false
+var preview_shroud: Label
+var inline_shroud: Label
+var next_preview := 0
+var preview_window: Window
+var preview_map: Control
+var preview_button: Button
 
 var want_world := false
 var want_counters := false
@@ -79,6 +88,10 @@ var resize_pending := false
 var next_resize_check := 0
 var resize_deadline := 0
 var busy_active := false
+var generation_action_pending := false
+var generation_overlay: Control
+var generation_title: Label
+var generation_detail: Label
 var next_connect := 0
 var ui_session := ""
 var ui_serial := -1
@@ -115,6 +128,7 @@ func _ready() -> void:
 		else: _accept_cinematic(data))
 	ui_bridge.response.connect(func(command, data):
 		ui_cursor = int(data.get("latest", ui_cursor))
+		_accept_generation_progress(data.get("progress",{}))
 		for event: Dictionary in data.get("events", []): _apply_ui_event(str(event.get("kind", ""))))
 	engine_host = EngineHost.new()
 	add_child(engine_host)
@@ -153,12 +167,15 @@ func _build_ui() -> void:
 	map_view.path_changed.connect(hud.set_path_cost)
 	cinematic = TextureRect.new()
 	cinematic.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	cinematic.anchor_right = 0.0
+	cinematic.anchor_bottom = 0.0
 	cinematic.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 	cinematic.stretch_mode = TextureRect.STRETCH_SCALE
 	cinematic.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	cinematic.visible = false
 	add_child(cinematic)
 	add_child(hud)
+	hud.resized.connect(_layout_cinematic)
 	toast = Label.new()
 	toast.set_anchors_preset(Control.PRESET_CENTER_TOP)
 	toast.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
@@ -186,11 +203,99 @@ func _build_ui() -> void:
 	add_child(audio_manager)
 	report_panel = Reports.new()
 	add_child(report_panel)
+	preview_button = Button.new()
+	preview_button.text = "Preview map…"
+	preview_button.position = Vector2(20, 36)
+	preview_button.pressed.connect(_open_map_preview)
+	preview_button.hide()
+	add_child(preview_button)
+	preview_window = Window.new()
+	preview_window.title = "Generated planet preview"
+	preview_window.initial_position = Window.WINDOW_INITIAL_POSITION_CENTER_MAIN_WINDOW_SCREEN
+	preview_window.size = Vector2i(1100, 760)
+	preview_window.close_requested.connect(_close_map_preview)
+	add_child(preview_window)
+	preview_map = HexMap.new()
+	preview_map.gameplay_input = false
+	preview_map.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	preview_window.add_child(preview_map)
+	preview_map.resized.connect(func():
+		if preview_map.world != null: preview_map.frame_map())
+	preview_shroud = _shroud_label(preview_map)
+	inline_shroud = _shroud_label(self)
+	_build_generation_overlay()
+	map_view.resized.connect(func():
+		if preview_inline_active and map_view.world != null: map_view.frame_map())
+
+func _build_generation_overlay() -> void:
+	generation_overlay = Control.new()
+	generation_overlay.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	generation_overlay.mouse_filter = Control.MOUSE_FILTER_STOP
+	add_child(generation_overlay)
+	var shade := ColorRect.new()
+	shade.color = Color(0,0,0,0.65)
+	shade.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	generation_overlay.add_child(shade)
+	var center := CenterContainer.new()
+	center.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	generation_overlay.add_child(center)
+	var panel := PanelContainer.new()
+	panel.custom_minimum_size = Vector2(620,170)
+	center.add_child(panel)
+	var column := VBoxContainer.new()
+	column.add_theme_constant_override("separation",16)
+	panel.add_child(column)
+	generation_title = Label.new()
+	generation_title.add_theme_font_size_override("font_size",24)
+	generation_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	column.add_child(generation_title)
+	generation_detail = Label.new()
+	generation_detail.add_theme_font_size_override("font_size",18)
+	generation_detail.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	generation_detail.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	column.add_child(generation_detail)
+	generation_overlay.hide()
+
+func _is_generation_action(arguments: Dictionary) -> bool:
+	if screen!="RandomScreenClass2" or arguments.get("kind")!="uds": return false
+	for panel: Dictionary in ui.get("panels",[]):
+		for document: Dictionary in panel.get("controls",[]):
+			if document.get("id")!=arguments.get("target"):continue
+			for entry: Dictionary in document.get("uds_controls",[]):
+				if int(entry.hit)==int(arguments.get("hit",-1)):
+					return entry.get("key")=="PHASE" and int(str(entry.get("value","0")))>=3000
+	return false
+
+func _accept_generation_progress(progress: Dictionary) -> void:
+	if not (generation_action_pending or _preparing_first_turn()) or not progress.get("active",false): return
+	generation_title.text = str(progress.get("title","Generating planet…"))
+	generation_detail.text = str(progress.get("detail",""))
+	generation_overlay.show()
+
+func _preparing_first_turn() -> bool:
+	return world==null and screen=="GameLoopScreenClass2" and bool(ui.get("busy",false))
+
+func _finish_generation() -> void:
+	generation_action_pending = false
+	generation_overlay.hide()
+
+func _shroud_label(parent: Node) -> Label:
+	var label := Label.new()
+	label.text = "Shrouded Map"
+	label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	label.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	label.add_theme_font_size_override("font_size",24)
+	label.hide()
+	parent.add_child(label)
+	return label
 
 func _channel() -> Node:
 	var channel := Bridge.new()
 	add_child(channel)
 	channel.failed.connect(func(message):
+		if channel==input_bridge and generation_action_pending: _finish_generation()
 		# Conditional presentation reads can race a controller/timer revision. Their
 		# structured handler schedules a fresh snapshot; they are not user errors.
 		if channel.get_meta("presentation_failure", false):
@@ -200,7 +305,8 @@ func _channel() -> Node:
 	channel.command_failed.connect(func(command, code, message):
 		# Presentation polls are expected to be rejected while the AI owns the simulation;
 		# do not cover the turn playback frame with a repeating busy toast.
-		var presentation: bool = command in ["get_native_ui", "get_snapshot", "get_render_manifest", "get_map_counters", "get_cinematic_frame", "get_native_history", "get_live_reports", "hover_hex", "resize_canvas"]
+		if command=="native_action" and generation_action_pending: _finish_generation()
+		var presentation: bool = command in ["get_native_ui", "get_dialog", "get_snapshot", "get_map_preview", "get_render_manifest", "get_map_counters", "get_cinematic_frame", "get_native_history", "get_live_reports", "hover_hex", "resize_canvas"]
 		channel.set_meta("presentation_failure", presentation and (code in ["busy", "not_ready"] or (command == "get_map_counters" and code == "stale_context")))
 		if command == "get_map_counters" and code == "stale_context":
 			want_world = true
@@ -218,6 +324,8 @@ func _authenticated(_info: Dictionary) -> void:
 	# world yet, but its windows still need the installed graphics.
 	map_view.terrain_renderer.terrain_mod_dir = terrain_mod_dir
 	map_view.terrain_renderer.terrain_icons = terrain_icons
+	preview_map.terrain_renderer.terrain_mod_dir = terrain_mod_dir
+	preview_map.terrain_renderer.terrain_icons = terrain_icons
 	map_view.set_asset_dir(directory)
 	hud.set_assets(map_view.assets, directory)
 	if not ui.is_empty(): hud.set_state(ui, ui.get("panels", []))
@@ -244,6 +352,9 @@ func _process(_delta: float) -> void:
 					action["include_move_presentation"]=true
 					action["known_counter_assets"]=map_view.assets.known_counter_assets()
 					if world != null: action["known_snapshot_id"]=world.data.get("snapshot_id",-1)
+			if command=="native_action" and _is_generation_action(action):
+				generation_action_pending = true
+				_accept_generation_progress({"active":true,"title":"Generating planet…","detail":"Please wait…"})
 			input_bridge.request(command, action)
 		elif hover_pending:
 			hover_pending = false
@@ -257,7 +368,8 @@ func _process(_delta: float) -> void:
 		next_connect = now + 1000
 		bridge.connect_bridge(connection_path)
 	if bridge != null and bridge.is_authenticated and bridge.pending.is_empty() and input_bridge.pending.is_empty():
-		if want_manifest and ui.get("ready", false):
+		var manifest_ready: bool = bool(ui.get("ready", false)) or ((preview_active or preview_inline_active) and screen == "RandomScreenClass2")
+		if want_manifest and manifest_ready:
 			want_manifest = false
 			bridge.request("get_render_manifest")
 		elif want_world and ui.get("ready", false):
@@ -266,6 +378,9 @@ func _process(_delta: float) -> void:
 		elif want_counters and world != null and ui.get("ready", false) and not ui.get("busy", false):
 			want_counters = false
 			bridge.request("get_map_counters", {"context": world.data.context, "graphics_revision": world.data.graphics_revision, "raw_rgba": true,"known_counter_assets":map_view.assets.known_counter_assets()})
+		elif (preview_active or preview_inline_active) and screen == "RandomScreenClass2" and now >= next_preview:
+			next_preview = now + 1200
+			bridge.request("get_map_preview")
 		elif now >= next_ui:
 			next_ui = now + _ui_interval()
 			bridge.request("get_native_ui")
@@ -343,6 +458,7 @@ func _accept_cinematic(data: Dictionary) -> void:
 	cinematic_frame_id = str(data.get("frame_id", ""))
 	cinematic.texture = texture
 	cinematic.visible = true
+	_layout_cinematic()
 	# Progress/history screens have no interactive native panels while the original renderer
 	# owns the animation; keep the HUD out of the way. Event/Vidcom screens keep their tabs
 	# and Continue control above the composed frame.
@@ -354,6 +470,7 @@ func _response(command: String, data: Dictionary) -> void:
 	match command:
 		"get_native_ui": _accept_ui(data)
 		"native_action":
+			if generation_action_pending: _finish_generation()
 			if data.get("audio_events") is Dictionary: audio_manager.accept_events(data.audio_events)
 			if data.get("ui") is Dictionary: _accept_ui(data.ui)
 			if data.get("snapshot") is Dictionary:
@@ -368,6 +485,7 @@ func _response(command: String, data: Dictionary) -> void:
 			next_ui=0
 			next_resize_check=Time.get_ticks_msec()+500
 		"get_snapshot": _accept_world(data)
+		"get_map_preview": _accept_preview(data)
 		"get_map_counters":
 			if data.has("selected_unit") and int(data.selected_unit)!=selected_unit:
 				want_counters=true
@@ -383,6 +501,7 @@ func _response(command: String, data: Dictionary) -> void:
 			var error: String = map_view.accept_manifest(data, directory)
 			minimap.accept_manifest(data, directory)
 			strategic_map.accept_manifest(data, directory)
+			if preview_active: preview_map.accept_manifest(data, directory)
 			# The art resolver only exists after the manifest; rebuild any panels that were
 			# laid out before source images could be resolved.
 			hud.set_assets(map_view.assets, directory)
@@ -421,20 +540,33 @@ func _accept_ui(data: Dictionary) -> void:
 		history_frame_id = ""
 		history_camera.clear()
 		map_view.history_active = false
+	var next_screen := str(data.get("screen", ""))
+	if next_screen != screen:
+		screen = next_screen
+		_screen_entered(next_screen)
 	ui = data
+	preview_button.visible = screen == "RandomScreenClass2" and int(data.get("setup_view_mode",101))!=0
 	var audio: Dictionary = data.get("audio", {})
 	if audio.is_empty():
 		audio = {"music": bool(data.get("music", false)), "sound": true, "volume": 70, "volume2": 70}
 	audio_manager.apply_state(audio)
 	var panels: Array = data.get("panels", [])
 	hud.set_state(data, panels)
-	if str(data.get("screen", "")) != "HistoryScreenClass2" and not hud.visible:
+	if _preparing_first_turn():
+		_accept_generation_progress({"active":true,"title":"Preparing first turn…","detail":"Please wait…"})
+	elif not generation_action_pending: generation_overlay.hide()
+	_sync_setup_preview(data)
+	_layout_cinematic()
+	if screen != "HistoryScreenClass2" and not hud.visible:
 		hud.visible = true
 	if not _has_cinematic_screen():
 		cinematic.visible = false
 		cinematic_frame_id = ""
 		if not hud.visible: hud.visible = true
-		if world != null: map_view.visible = not bool(data.get("native_cinematic", false))
+	if _screen_over_map(screen, data):
+		map_view.visible = world != null
+	elif preview_inline_active:
+		map_view.visible = map_view.world != null
 	else:
 		map_view.visible = false
 	var hud_data: Dictionary = data.get("hud", {})
@@ -481,6 +613,105 @@ func _accept_ui(data: Dictionary) -> void:
 	if not data.get("native", false):
 		_error("Restart the engine with the native interface enabled.")
 
+func _layout_cinematic() -> void:
+	# A composed fallback frame must use the same letterboxed transform as the
+	# semantic HUD. Stretching it across the window while panels scale uniformly
+	# made Vidcom art and its native controls drift apart on non-16:9 windows.
+	if cinematic == null or hud == null or hud.canvas_root == null: return
+	cinematic.position = hud.canvas_root.position
+	cinematic.scale = hud.canvas_root.scale
+	cinematic.size = hud.canvas_root.size
+
+func _sync_setup_preview(data: Dictionary) -> void:
+	# RANDOM is the original tab's close control. Show the read-only map page only
+	# after that explicit action, with the top RANDOM tab available to reopen setup.
+	var inline: bool = screen == "RandomScreenClass2" and int(data.get("setup_view_mode",101))==0
+	if inline == preview_inline_active: return
+	preview_inline_active = inline
+	map_view.clear_world()
+	map_view.visible = false
+	inline_shroud.hide()
+	if inline:
+		map_view.gameplay_input = false
+		next_preview = 0
+
+func _toggle_map_preview() -> void:
+	if preview_active: _close_map_preview()
+	else: _open_map_preview()
+
+func _open_map_preview() -> void:
+	if screen != "RandomScreenClass2": return
+	preview_active = true
+	next_preview = 0
+	preview_window.popup_centered_ratio(0.8)
+
+func _close_map_preview() -> void:
+	preview_active = false
+	preview_window.hide()
+	preview_shroud.hide()
+	preview_map.navigation_keys.clear()
+	preview_map.clear_world()
+
+func _accept_preview(data: Dictionary) -> void:
+	# A response queued before closing the preview or leaving setup must stay hidden.
+	if not (preview_active or preview_inline_active) or screen != "RandomScreenClass2": return
+	if not bool(data.get("available", false)): return
+	var next := World.new()
+	var error: String = next.load_snapshot(data)
+	if not error.is_empty():
+		_error(error)
+		return
+	var targets: Array[Control] = []
+	if preview_active: targets.append(preview_map)
+	if preview_inline_active: targets.append(map_view)
+	for target: Control in targets:
+		var first: bool = target.world == null or target.world.data.map != data.get("map",{})
+		target.set_world(next)
+		if data.get("layers") is Dictionary: target.set_layers(data.layers)
+		target.visible = true
+		if first:
+			want_manifest = true
+			var camera: Array = data.get("camera",[])
+			if target==map_view and camera.size()==3:
+				# The inline RANDOM map is the original map viewport. MINI and the
+				# explicit preview window remain fitted whole-planet overviews.
+				target.zoom = (0.25 if int(camera[2])<0 else 0.5 if int(camera[2])==0 else 1.0)*hud.canvas_root.scale.x
+				target.pan = hud.canvas_root.position+(Vector2(64,48)-Vector2(float(camera[0])*106,float(camera[1])*96))*target.zoom
+				target._update_camera()
+			else: target.frame_map()
+	preview_shroud.visible = preview_active and bool(data.get("shrouded",false))
+	inline_shroud.visible = preview_inline_active and bool(data.get("shrouded",false))
+
+func _screen_over_map(current: String, data: Dictionary) -> bool:
+	if bool(data.get("native_history", false)): return true
+	return current in ["PlayScreenClass", "PlayScreenClass2"]
+
+func _screen_entered(next_screen: String) -> void:
+	cinematic.hide()
+	cinematic.texture = null
+	cinematic_frame_id = ""
+	_close_map_preview()
+	preview_inline_active = false
+	inline_shroud.hide()
+	if next_screen in ["FirstScreenClass2", "MainEditScreenClass", "RandomScreenClass2"]:
+		_clear_world_display()
+	if next_screen not in ["PlayScreenClass", "PlayScreenClass2", "HistoryScreenClass2"]:
+		strategic_map.hide()
+	next_resize_check = 0
+
+func _clear_world_display() -> void:
+	world = null
+	preview_active = false
+	want_counters = false
+	last_snapshot_revision = ""
+	manifest_context = ""
+	if map_view != null:
+		map_view.clear_world()
+		map_view.visible = false
+		map_view.gameplay_input = true
+	if minimap != null: minimap.set_world(null)
+	if strategic_map != null: strategic_map.set_world(null)
+
 func _layout_hud_insets(panels: Array) -> void:
 	var right := 201.0
 	var bottom := 320.0
@@ -502,6 +733,7 @@ func _layout_hud_insets(panels: Array) -> void:
 		minimap.layout()
 
 func _accept_world(data: Dictionary) -> void:
+	if bool(data.get("preview", false)): return
 	# Input and presentation run concurrently. A snapshot queued before an order
 	# must not overwrite the newer selection or moved formation in its action UI.
 	if not ui.is_empty() and ui.get("ready", false) and (data.get("context", "") != ui.get("context", "") or data.get("graphics_revision", "") != ui.get("graphics_revision", "")):
@@ -520,11 +752,13 @@ func _accept_world(data: Dictionary) -> void:
 	var refresh_counters: bool = first or str(data.get("graphics_revision", "")) != last_snapshot_revision or map_view.assets.counters.is_empty()
 	world = next
 	last_snapshot_revision = str(data.get("graphics_revision", ""))
-	map_view.visible = true
+	map_view.gameplay_input = true
+	map_view.visible = ui.is_empty() or _screen_over_map(screen, ui)
 	started = Time.get_ticks_usec()
 	map_view.set_world(world)
 	world_timings.main_us = Time.get_ticks_usec()-started
-	if not ui.is_empty(): map_view.selected_unit = int(ui.get("hud", {}).get("selected_unit", -1))
+	if not ui.is_empty():
+		map_view.selected_unit = int(ui.get("hud", {}).get("selected_unit", -1))
 	want_counters = refresh_counters
 	started = Time.get_ticks_usec()
 	minimap.set_world(world)
@@ -583,13 +817,8 @@ func _maybe_resize() -> void:
 		if now < resize_deadline: return
 		resize_pending = false
 	if bridge == null or not bridge.is_authenticated: return
-	if not ui.get("ready", false) or ui.get("busy", false) or int(ui.get("order_type", 0)) > 0: return
-	if str(ui.get("screen", "")) not in ["PlayScreenClass", "PlayScreenClass2"]: return
-	# Keep an in-progress decision's resolved values and scroll state alive while the
-	# window changes size. The native canvas fits it until the document is closed.
-	for panel: Dictionary in ui.get("panels",[]):
-		for control: Dictionary in panel.get("controls",[]):
-			if control.get("type","")=="uds": return
+	if ui.get("busy", false) or int(ui.get("order_type", 0)) > 0: return
+	if screen != "FirstScreenClass2" and not (ui.get("ready", false) and screen in ["PlayScreenClass", "PlayScreenClass2"]): return
 	var canvas: Array = ui.get("canvas", [])
 	if canvas.size() != 2: return
 	var target := Vector2i(clampi(roundi(size.x/ui_scale), 1280, 3840), clampi(roundi(size.y/ui_scale), 768, 2160))
@@ -601,6 +830,7 @@ func _maybe_resize() -> void:
 	actions.append(operation)
 
 func _action(arguments: Dictionary) -> void:
+	if generation_action_pending: return
 	if arguments.get("command", "") == "frontend_setting":
 		_frontend_setting(arguments)
 		return
@@ -609,7 +839,8 @@ func _action(arguments: Dictionary) -> void:
 	if arguments.get("kind") == "click":
 		var label := str(arguments.get("label", "")).to_upper()
 		if label == "MINIMAP":
-			minimap.visible = not minimap.visible
+			if screen == "RandomScreenClass2": _toggle_map_preview()
+			else: minimap.visible = not minimap.visible
 			return
 	if not ui.get("writable", false): _error("Wait for the current operation to finish."); return
 	if actions.size() >= 64: _error("Waiting for the engine to process input…"); return
@@ -696,7 +927,9 @@ func _apply_ui_event(action: String) -> void:
 			DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_WINDOWED if DisplayServer.window_get_mode() == DisplayServer.WINDOW_MODE_FULLSCREEN else DisplayServer.WINDOW_MODE_FULLSCREEN)
 		"native_map": _key(27)
 		"strategic_map": strategic_map.hide() if strategic_map.visible else strategic_map.open()
-		"minimap": minimap.visible = not minimap.visible
+		"minimap":
+			if screen == "RandomScreenClass2": _toggle_map_preview()
+			else: minimap.visible = not minimap.visible
 		"battle_reports": report_panel.popup_centered()
 		"music": _action({"command": "set_audio", "music": not bool(ui.get("music", false))})
 		"refresh": want_world = true; next_ui = 0
@@ -717,6 +950,13 @@ func _apply_ui_event(action: String) -> void:
 
 func _unhandled_input(event: InputEvent) -> void:
 	if not event is InputEventKey or event.echo: return
+	if generation_overlay.visible:
+		get_viewport().set_input_as_handled()
+		return
+	if event.pressed and event.keycode == KEY_ESCAPE and preview_active:
+		_close_map_preview()
+		get_viewport().set_input_as_handled()
+		return
 	if event.pressed and event.keycode == KEY_F4 and not event.ctrl_pressed:
 		if strategic_map.visible: strategic_map.hide()
 		else: strategic_map.open()
@@ -727,11 +967,13 @@ func _unhandled_input(event: InputEvent) -> void:
 		get_viewport().set_input_as_handled()
 		return
 	if event.pressed and event.keycode == KEY_F8:
-		minimap.visible = not minimap.visible
+		if screen == "RandomScreenClass2": _toggle_map_preview()
+		else: minimap.visible = not minimap.visible
 		get_viewport().set_input_as_handled()
 		return
 	if event.pressed and event.ctrl_pressed and event.keycode == KEY_M:
-		minimap.visible = not minimap.visible
+		if screen == "RandomScreenClass2": _toggle_map_preview()
+		else: minimap.visible = not minimap.visible
 		get_viewport().set_input_as_handled()
 		return
 	if event.pressed and event.ctrl_pressed and event.keycode == KEY_S:

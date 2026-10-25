@@ -41,12 +41,15 @@ func present(data: Dictionary) -> void:
 	window.exclusive = true
 	window.min_size = Vector2i(500, 240)
 	window.size = Vector2i(720, 440)
-	if data.get("kind") in ["message", "input", "choice"]:
+	if data.get("kind") in ["message", "input", "choice", "color"]:
 		var lines := 0
 		for line: String in str(data.get("prompt", "")).split("\n"):
 			lines += maxi(1, ceili(line.length() / 65.0))
 		window.min_size = Vector2i(480, 180)
 		window.size = Vector2i(640, clampi(125 + lines * 26 + (50 if data.kind == "input" else 0), 180, 700))
+		if data.kind == "color":
+			window.min_size = Vector2i(520, 520)
+			window.size = Vector2i(620, 610)
 	add_child(window)
 	var margin := MarginContainer.new()
 	margin.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
@@ -65,8 +68,9 @@ func present(data: Dictionary) -> void:
 	var buttons := HBoxContainer.new()
 	buttons.alignment = BoxContainer.ALIGNMENT_END
 	column.add_child(buttons)
-	if data.get("kind") in ["message", "input", "choice"]:
-		_label(contents, str(data.get("prompt", "")))
+	if data.get("kind") in ["message", "input", "choice", "color"]:
+		var prompt := str(data.get("prompt", ""))
+		if not prompt.is_empty(): _label(contents, prompt)
 		if data.kind == "choice":
 			var choice := OptionButton.new()
 			for entry: Dictionary in data.get("choices", []): choice.add_item(str(entry.text), int(entry.id))
@@ -82,6 +86,16 @@ func present(data: Dictionary) -> void:
 			fields["text"] = input
 			input.text_submitted.connect(func(_text): _submit("1"))
 			input.call_deferred("grab_focus")
+		if data.kind == "color":
+			var picker := ColorPicker.new()
+			var rgb: Array = data.get("color", [255, 255, 255])
+			picker.color = Color8(clampi(int(rgb[0]), 0, 255), clampi(int(rgb[1]), 0, 255), clampi(int(rgb[2]), 0, 255))
+			picker.edit_alpha = false
+			picker.presets_visible = true
+			picker.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			picker.size_flags_vertical = Control.SIZE_EXPAND_FILL
+			contents.add_child(picker)
+			fields["color"] = picker
 		for button: Dictionary in data.buttons:
 			var control := _button(buttons, str(button.text), str(button.id))
 			if data.kind == "message" and str(button.id) == str(data.get("default_button", "1")):
@@ -156,6 +170,9 @@ func _submit(button: String) -> void:
 	if descriptor.get("kind") == "input": args["text"] = fields.text.text
 	if descriptor.get("kind") == "choice" and fields.choice.selected >= 0:
 		args["text"] = str(fields.choice.get_selected_id())
+	if descriptor.get("kind") == "color" and fields.has("color"):
+		var chosen: Color = fields.color.color
+		args["text"] = "#%02x%02x%02x" % [roundi(chosen.r * 255.0), roundi(chosen.g * 255.0), roundi(chosen.b * 255.0)]
 	var values := {}
 	for id: String in fields:
 		var field: Control = fields[id]

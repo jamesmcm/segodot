@@ -189,7 +189,11 @@ func configure(manifest: Dictionary, renderer: Control) -> void:
 	for key: String in ["roads", "rivers"]:
 		var types: Dictionary = {}
 		for entry: Dictionary in manifest.get(key, []):
-			types[int(entry.index)] = {"texture": texture_for(str(entry.get("sheet", ""))), "category": int(entry.get("category", -1))}
+			var sprites: Array[Texture2D] = []
+			var layer_sprites: Array[Texture2D] = []
+			for path: String in entry.get("sprites",[]): sprites.append(texture_for(path))
+			for path: String in entry.get("layer_sprites",[]): layer_sprites.append(texture_for(path))
+			types[int(entry.index)] = {"texture": texture_for(str(entry.get("sheet", ""))), "category": int(entry.get("category", -1)), "transparent": bool(entry.get("transparent", false)), "sprites":sprites, "layer_sprites":layer_sprites, "snake_mode":bool(entry.get("snake_mode",false))}
 		edges[key] = types
 
 func adjacent_hex(map: Control, coord: Vector2i, facing: int) -> Dictionary:
@@ -269,19 +273,49 @@ func draw_edges(canvas: CanvasItem, key: String, values: Array, center: Vector2,
 	if values.size() != 6 or sheet_cells.size() != 64: return false
 	var types: Dictionary = edges.get(key, {})
 	var drawn: Dictionary = {}
-	# Missing sheets retain the native line fallback for the whole hex.
+	# A non-sheet type can intentionally reference only transparent source sprites
+	# (frozen height edges do this). It is still resolved art, never a blue fallback.
 	for id in values:
-		if int(id) >= 0 and types.get(int(id), {}).get("texture") == null: return false
+		if int(id) < 0: continue
+		var type: Dictionary = types.get(int(id), {})
+		if not type.get("transparent", false) and type.get("texture") == null and type.get("sprites",[]).size()!=6 and type.get("layer_sprites",[]).size()!=64: return false
 	for id in values:
 		id = int(id)
 		if id < 0 or drawn.has(id): continue
 		drawn[id] = true
-		var type: Dictionary = types[id]
+		var type: Dictionary = types.get(id, {})
+		if type.get("transparent", false): continue
 		var mask := 0
 		for facing in range(6):
 			var other := int(values[facing])
 			if other == id or (key == "roads" and int(type.category) >= 0 and other >= 0 and int(types.get(other, {}).get("category", -1)) == int(type.category)):
 				mask |= 1 << facing
-		var cell: Array = sheet_cells[mask]
-		canvas.draw_texture_rect_region(type.texture, Rect2(center - Vector2(64, 48), Vector2(128, 96)), Rect2(int(cell[0]) * 128, int(cell[1]) * 96, 128, 96), shade)
+		if type.get("texture") != null:
+			var cell: Array = sheet_cells[mask]
+			_draw_edge_sprite(canvas,type.texture,center,Rect2(int(cell[0])*128,int(cell[1])*96,128,96),shade)
+		elif type.get("layer_sprites",[]).size()==64:
+			var texture: Texture2D = type.layer_sprites[mask]
+			if texture != null: _draw_edge_sprite(canvas,texture,center,Rect2(0,0,128,96),shade)
+		else:
+			for facing in range(6):
+				if int(values[facing])!=id: continue
+				var texture: Texture2D = type.sprites[facing]
+				if texture == null: continue
+				var variant := 0
+				if type.get("snake_mode",false):
+					var previous: bool = int(values[(facing+5)%6])==id
+					var following: bool = int(values[(facing+1)%6])==id
+					variant = 0 if previous and following else 1 if previous else 2 if following else 3
+				variant = mini(variant,maxi(0,texture.get_width()/128-1))
+				_draw_edge_sprite(canvas,texture,center,Rect2(variant*128,0,128,96),shade)
 	return true
+
+# Original edge art belongs to its receiving hex. Clip the rectangular source
+# cell so cliff shadows cannot spill into unknown neighboring terrain.
+func _draw_edge_sprite(canvas: CanvasItem, texture: Texture2D, center: Vector2, region: Rect2, shade: Color) -> void:
+	var points := PackedVector2Array()
+	var uv := PackedVector2Array()
+	for corner in [Vector2(-64,0),Vector2(-42,-48),Vector2(42,-48),Vector2(64,0),Vector2(42,48),Vector2(-42,48)]:
+		points.append(center+corner)
+		uv.append((region.position+corner+Vector2(64,48))/texture.get_size())
+	canvas.draw_polygon(points,PackedColorArray([shade]),uv,texture)

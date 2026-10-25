@@ -21,6 +21,9 @@ func run() -> void:
 	app = boot.get_child(0)
 	var deadline := Time.get_ticks_msec()+25000
 	while app.ui.get("panels",[]).is_empty() and Time.get_ticks_msec()<deadline: await process_frame
+	deadline = Time.get_ticks_msec()+12000
+	while Vector2i(app.hud.design) != Vector2i(1654,1150) and Time.get_ticks_msec()<deadline: await process_frame
+	if Vector2i(app.hud.design) != Vector2i(1654,1150): push_error("Menu must reflow before New Game, without ending a turn");quit(1);return
 	var label := "QUIT" if OS.get_cmdline_user_args().has("--quit-menu") else "START NEW GAME"
 	var entry: Dictionary = {}
 	for panel: Dictionary in app.ui.get("panels",[]):
@@ -40,6 +43,7 @@ func run() -> void:
 	deadline = Time.get_ticks_msec()+30000
 	while app.ui.get("screen")!="RandomScreenClass2" and Time.get_ticks_msec()<deadline: await process_frame
 	if app.ui.get("screen")!="RandomScreenClass2": push_error("New Game did not open original generation options");quit(1);return
+	if app.map_view.visible or not app.preview_button.visible: push_error("Setup must hide the map and offer Preview");quit(1);return
 	var texts: Array[String] = []
 	for panel: Dictionary in app.ui.panels:
 		for control: Dictionary in panel.get("controls",[]):

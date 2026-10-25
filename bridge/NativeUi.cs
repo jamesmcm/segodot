@@ -64,6 +64,7 @@ namespace Segodot.Bridge
         private static string stateId = "", signature = "";
         private static readonly string uiSession = Guid.NewGuid().ToString("N");
         private static long uiSerial;
+        private static ScreenClass lastPanelScreen;
         private static object lastPanels = new List<object>();
         private static object lastHud = new Dictionary<string, object>();
         private static readonly Dictionary<string, FieldInfo> fields = new Dictionary<string, FieldInfo>();
@@ -585,6 +586,18 @@ namespace Segodot.Bridge
         {
             CleanCache();
             bool busy = GameAdapter.PresentationBusy(game) || form.Buisy || NativeDialogs.HasActive;
+            // A screen can change before its worker finishes (notably the new-game
+            // story -> first-turn transition). Never reuse the previous screen's UDS
+            // buttons or document art during that busy interval.
+            if (!ReferenceEquals(lastPanelScreen,form.Screeny))
+            {
+                lastPanelScreen = form.Screeny;
+                lastPanels = new List<object>();
+                lastHud = new Dictionary<string,object>();
+                targets = new Dictionary<string,Target>();
+                signature = "";
+                stateId = Guid.NewGuid().ToString("N");
+            }
             if ((!busy || NativeHistory.Active(form)) && form.Screeny != null)
             {
                 // A few cinematic controllers construct their text/link hit regions inside
@@ -617,6 +630,11 @@ namespace Segodot.Bridge
                 {
                     var window = windows[w];
                     if (window == null || window is MapWindowClass2) continue;
+                    // Native presentation never consumes the original WindowFlag through
+                    // Screen.Paint. RandomScreen can consequently skip refreshing its top
+                    // bar after the setup tab closes, stranding the user without RANDOM.
+                    if (window is RandomTopClass && Number(window,"CurrentView",-1) != game.EditObj.SetViewMode2)
+                        window.DoRefresh();
                     var entries = new List<object>();
                     var entryIds = new HashSet<string>();
                     int total = Number(window, "SubPartCounter", -1);
@@ -626,9 +644,15 @@ namespace Segodot.Bridge
                     {
                         var part = window.SubPartList[p]; if (part == null || part is MapPartClass) continue;
                         object prepared;
-                        if (Enabled && !preparedParts.TryGetValue(part, out prepared))
+                        // Refresh/Clear can erase a live list's commands without replacing the
+                        // part. Recapture its original paint instead of exporting an empty
+                        // art array (which switches Godot to its generic ItemList font).
+                        Texts partCommands;
+                        bool clearedList = part is ListSubPartClass && (part.OwnBitmap == null
+                            || !text.TryGetValue(part.OwnBitmap, out partCommands) || partCommands.Values.Count == 0);
+                        if (Enabled && (!preparedParts.TryGetValue(part, out prepared) || clearedList))
                         {
-                            preparedParts.Add(part, new object());
+                            preparedParts.GetValue(part, _ => new object());
                             LayoutOnly = true;
                             try { ResetText(part); part.Paint(); }
                             catch (Exception error) { Transport.Log("Native decoration omitted for " + part.GetType().Name + ": " + error.Message); }
@@ -748,10 +772,15 @@ namespace Segodot.Bridge
                         "position", new[] { wx[w], wy[w] }, "order", w,
                         // The window bitmap has no clickable regions of its own; every hit test is
                         // described by SubPart/MouseRect entries above.
-                        "kind", "window", "frontend_settings", window is TabPrefsWindowClass2 && PreferencesTab.IsOpen((TabPrefsWindowClass2)window)));
+                        "kind", "window", "duplicate", cinematic != null && ReferenceEquals(window, cinematic),
+                        "frontend_settings", window is TabPrefsWindowClass2 && PreferencesTab.IsOpen((TabPrefsWindowClass2)window)));
                 }
                 // Cinematic and inter-turn screens can own clickable regions directly.
                 var screen = form.Screeny;
+                // A composed fallback already carries the screen artwork. Do not send
+                // its duplicate semantic text across the bridge or lay it out in Godot.
+                bool screenFallback = (screen is DynamicCinematicsScreenClass || screen is CinematicsScreenClass
+                    || screen is GameLoopScreenClass2) && !NativeSceneReady(screen);
                 var screenControls = new List<object>();
                 var tabs = Field(screen, "TabList") as SimpleStringList;
                 if (tabs != null) for (int p = 0; p <= tabs.Counter; p++)
@@ -778,12 +807,13 @@ namespace Segodot.Bridge
                 {
                     nextTargets["screen:continue"] = new Target { Slot = -1, X = 1, Y = game.ScreenHeight - 40, Width = 100, Height = 30 };
                     screenControls.Add(GameAdapter.Obj("id", "screen:continue", "type", "button", "label", "Continue", "enabled", true,
-                        "source", "screen_hit",
+                        "source", "screen_hit", "native_button", !NativeSceneReady(screen),
                         "rect", new[] { 1, game.ScreenHeight - 40, 100, 30 }));
                 }
                 if (screenControls.Count > 0 || screen is DynamicCinematicsScreenClass || screen is CinematicsScreenClass)
                     panels.Add(GameAdapter.Obj("name", screen.GetType().Name, "controls", screenControls,
-                        "texts", TextForUnique(Field(screen, "OwnBackground") as Bitmap), "size", new[] { game.ScreenWidth, game.ScreenHeight },
+                        "texts", screenFallback ? new object[0] : TextForUnique(Field(screen, "OwnBackground") as Bitmap),
+                        "composed_fallback", screenFallback, "size", new[] { game.ScreenWidth, game.ScreenHeight },
                         "position", new[] { 0, 0 }, "order", -1, "kind", "screen"));
                 string serialized = Transport.Json().Serialize(panels);
                 string key = Workspace.Context(game) + ":" + Workspace.Revision + ":" + RuntimeHelpers.GetHashCode(screen) + ":" + serialized;
@@ -808,6 +838,7 @@ namespace Segodot.Bridge
                 "native_cinematic", Enabled && NativeSceneReady(form.Screeny),
                 "graphics_revision", Workspace.GraphicsRevision, "busy", busy, "writable", Workspace.AllowWrite && (!busy || NativeHistory.Active(form)),
                 "native_history", NativeHistory.Active(form),
+                "setup_view_mode", NativePreview.Active(form) ? game.EditObj.SetViewMode2 : -1,
                 "ready", GameAdapter.Ready(game, form), "screen", form.Screeny == null ? "" : form.Screeny.GetType().Name,
                 "canvas", new[] { game.ScreenWidth, game.ScreenHeight },
                 "music", game.EditObj.IntroSoundOn, "audio", Workspace.AudioState(game),

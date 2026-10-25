@@ -21,7 +21,7 @@ func run():
  root.size=Vector2i(1654,1150)
  var boot=load("res://scenes/main.tscn").instantiate();root.add_child(boot);app=boot.get_child(0)
  var end:=Time.get_ticks_msec()+30000
- while salary()<0 and Time.get_ticks_msec()<end:await process_frame
+ while (salary()<0 or Vector2i(app.hud.design)!=Vector2i(1654,1150) or app.resize_pending) and Time.get_ticks_msec()<end:await process_frame
  var original:=salary()
  check(original>=0,"Worker salary comes from the original document")
  var sliders:=controls(app.hud)
@@ -53,6 +53,22 @@ func run():
   slider.committed.emit(original)
   end=Time.get_ticks_msec()+4000
   while salary()!=original and Time.get_ticks_msec()<end:await process_frame
+ # Resizing must rebuild the HUD immediately while keeping the actual live
+ # document identity, resolved values and original handlers intact.
+ var token := ""
+ for panel: Dictionary in app.ui.get("panels",[]):
+  for control: Dictionary in panel.get("controls",[]):
+   if control.get("type")=="uds":token=str(control.get("control_token",""))
+ root.size=Vector2i(3840,1600)
+ end=Time.get_ticks_msec()+12000
+ while Vector2i(app.hud.design)!=Vector2i(3840,1600) and Time.get_ticks_msec()<end:await process_frame
+ check(Vector2i(app.hud.design)==Vector2i(3840,1600),"HUD reflows before ending the turn while a decision is open")
+ check(salary()==original,"Resize retains the edited salary")
+ var retained:=false
+ for panel: Dictionary in app.ui.get("panels",[]):
+  for control: Dictionary in panel.get("controls",[]):
+   if control.get("control_token")==token:retained=true
+ check(retained,"Resize keeps the live document and its controller identity")
  for i in range(10):await process_frame
  await RenderingServer.frame_post_draw
  DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path("res://../.local/native-session"))

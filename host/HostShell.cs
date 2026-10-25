@@ -158,6 +158,10 @@ internal static class HostShell
                 catch (BridgeError error) { pending.Result.TrySetResult(error); }
                 catch (Exception error)
                 { Transport.Log("Host dispatch: " + error); pending.Result.TrySetResult(new BridgeError("query_failed", error.Message)); }
+                finally
+                {
+                    if (Transport.IsInteractive(Convert.ToString(pending.Request["command"]))) UiFeed.ClearProgress();
+                }
             }
             long now = Stopwatch.GetTimestamp();
             if (now >= nextTick)

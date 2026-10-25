@@ -208,11 +208,18 @@ func _build_panel(panel: Dictionary) -> Control:
 	node.clip_contents = true
 	# A panel occupies map space; clicks on its background must not fall through to terrain.
 	var sidebar := str(panel.get("name", "")) in ["LeftSideBar", "RightSideBar"]
-	var fallback := not native_cinematic and screen in ["DynamicCinematicsScreenClass", "CinematicsScreenClass", "GameLoopScreenClass2"]
+	# Only the full-screen backdrop is redundant on a composed fallback frame. Windows
+	# still contain the document text and controls that the original renderer cannot
+	# compose while native drawing is suppressed; hiding them soft-locked Vidcom pages.
+	var fallback := not native_cinematic and str(panel.get("kind", "")) == "screen" \
+		and screen in ["DynamicCinematicsScreenClass", "CinematicsScreenClass", "GameLoopScreenClass2"]
+	var duplicate := bool(panel.get("duplicate", false)) and not fallback
 	node.mouse_filter = Control.MOUSE_FILTER_IGNORE if sidebar else Control.MOUSE_FILTER_STOP
 	node.mouse_entered.connect(func(): pointer_blocked.emit())
 	# Keep the original source alpha, including the transparent space above the bottom bar.
-	if not fallback:
+	# A UDS window is already painted into the semantic screen commands; render its
+	# controls once instead of drawing the same paper and text twice.
+	if not fallback and not duplicate:
 		var backdrop := Art.new()
 		backdrop.movement_cost = movement_cost
 		node.add_child(backdrop)
@@ -220,13 +227,16 @@ func _build_panel(panel: Dictionary) -> Control:
 	var controls := Control.new()
 	controls.size = rect.size
 	controls.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	if fallback:
-		# The composed frame already contains its text, artwork and button painting.
-		# Retain native hit regions/widgets without drawing a second set over the frame.
-		controls.modulate.a = 0.0
 	node.add_child(controls)
 	for entry: Dictionary in panel.get("controls", []):
 		_add_control(controls, entry)
+	if fallback:
+		# The composed frame already contains its text, artwork and button painting.
+		# Retain native hit regions/widgets without drawing a second set over the frame.
+		# Controls that the original cannot compose (Continue on fallback pages) are
+		# explicitly marked and stay visible so the page is never a soft-lock.
+		for child: Control in controls.get_children():
+			if not child.get_meta("native_visible", false): child.modulate.a = 0.0
 	if panel.get("frontend_settings",false):
 		var preferences := FrontendSettings.new()
 		preferences.position = Vector2(158,20)
@@ -297,20 +307,23 @@ func _button(parent: Control, entry: Dictionary, rect: Array, id: String) -> voi
 	var source := str(entry.get("source", ""))
 	var commands: Array = entry.get("art", [])
 	var hit_region := source in ["hit_region", "part_hit", "screen_hit"]
+	var native_button := bool(entry.get("native_button", false))
 	var node := _holder(parent, rect, true)
+	if native_button: node.set_meta("native_visible", true)
 	if not commands.is_empty(): _add_art(node, commands)
 	var button := Button.new()
 	button.set_meta("native_target",id)
 	button.position = Vector2.ZERO
 	button.size = node.size
-	button.flat = true
+	button.flat = not native_button
 	button.focus_mode = Control.FOCUS_NONE
 	button.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
 	button.tooltip_text = _tooltip(entry)
 	var label := _clean_label(str(entry.get("label", "")))
 	# Captured art already contains the original caption. Only expose text when the
-	# controller supplied no painted control.
-	if commands.is_empty() and not hit_region and not label.is_empty():
+	# controller supplied no painted control, or when the composed fallback cannot
+	# render this control at all.
+	if native_button or (commands.is_empty() and not hit_region and not label.is_empty()):
 		button.text = label
 		button.add_theme_font_size_override("font_size", 12 if node.size.y < 30 else 14)
 		button.autowrap_mode = TextServer.AUTOWRAP_OFF

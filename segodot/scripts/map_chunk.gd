@@ -36,7 +36,9 @@ func _draw() -> void:
 		if detail:
 			if map.political: continue
 			if show_grid:
-				draw_polyline(polygon, Color(0.06, 0.09, 0.12, 0.42 if regime_colors else 0.30), 0.8, true)
+				if world.data.get("preview",false): draw_polyline(polygon,Color(1,1,1,0.65),1.4,true)
+				else: draw_polyline(polygon, Color(0.06, 0.09, 0.12, 0.42 if regime_colors else 0.30), 0.8, true)
+			if show_labels: _draw_generation_labels(hex,center)
 			if show_labels and not str(hex.get("small_label","")).is_empty():
 				var lines: PackedStringArray = str(hex.small_label).to_upper().split("\n")
 				var type := int(hex.get("small_label_type",0))
@@ -99,7 +101,7 @@ func _draw_features(hex: Dictionary, coord: Vector2i, center: Vector2, logistics
 		var edges: Array = hex.get(key, [])
 		if map.assets.draw_edges(self, key, edges, center, Color.WHITE): continue
 		for facing in range(mini(6, edges.size())):
-			if int(edges[facing]) < 0: continue
+			if int(edges[facing]) < 0 or map.assets.edges.get(key, {}).get(int(edges[facing]), {}).get("transparent", false): continue
 			var end: Vector2 = (center + map.center_of(map.neighbor(coord, facing))) / 2
 			draw_line(center, end, Color("5d9eae") if key == "rivers" else Color("d6bb84"),
 				maxf(2.4, 1.0 / map.zoom) if map.overview or map.political else 2.4, true)
@@ -180,6 +182,26 @@ func _draw_logistics(data: Variant, center: Vector2, mode: int) -> void:
 	_draw_logistics_label(str(data.get("label", "")), center + Vector2(0, 16 if map.zoom >= 0.75 else 32), Color8(0,128,0) if mode == 1 else Color8(150,150,150))
 	_draw_logistics_label(str(data.get("organic_label", "")), center - Vector2(0,16 if map.zoom >= 0.75 else 32), Color8(150,150,150))
 	_draw_logistics_label(str(data.get("asset_label", "")), center - Vector2(0,4), Color8(50,0,50))
+
+func _draw_generation_labels(hex: Dictionary, center: Vector2) -> void:
+	var palette := [Color.TRANSPARENT,Color.WHITE,Color("96c8ff"),Color.BLACK,Color.RED,Color.YELLOW]
+	for label: Dictionary in hex.get("generation_labels",[]):
+		var type := int(label.get("type",0))
+		if type<1 or type>10: continue
+		var color: Color = palette[(type-1)%5+1]
+		var text := str(label.get("text","")).to_upper()
+		var row := int(label.get("row",0))
+		if type<=5:
+			for index in range(mini(5,text.length())):
+				var at := center-Vector2(64,48)+Vector2(14+index*20,36+row*48)
+				draw_string(map.generation_font,at+Vector2(2,2),text[index],HORIZONTAL_ALIGNMENT_LEFT,-1,24,Color(0,0,0,0.66))
+				draw_string(map.generation_font,at,text[index],HORIZONTAL_ALIGNMENT_LEFT,-1,24,color)
+		else:
+			var letter := text.left(1)
+			var width: float = map.generation_font.get_string_size(letter,HORIZONTAL_ALIGNMENT_LEFT,-1,32).x
+			var at := center+Vector2(-width/2,-8+row*48)
+			draw_string(map.generation_font,at+Vector2(2,2),letter,HORIZONTAL_ALIGNMENT_LEFT,-1,32,Color(0,0,0,0.66))
+			draw_string(map.generation_font,at,letter,HORIZONTAL_ALIGNMENT_LEFT,-1,32,color)
 
 func _draw_logistics_label(label: String, at: Vector2, color: Color) -> void:
 	if label.is_empty(): return
