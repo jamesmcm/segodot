@@ -22,7 +22,7 @@ Hello returns protocol, exact game assembly version, capabilities, and actual `r
 | `get_runtime_info` | none | Diagnostic backend, owned DLC flags, Vidcom count, fonts and terrain-cache hashes; relatively expensive, not an interactive polling command |
 | `get_ui_frame` | Optional `last_frame_id` | Frame metadata, dimensions, frame ID, context, screen, controls, systems, busy/writable flags. With `frame_path` configured, `shared: true` and no PNG; read pixels from the shared mailbox. Without it, the legacy base64 PNG is returned and omitted when the ID is unchanged. |
 | `get_map_tiles` | `context`, `map`, `hexes: [{x,y}, ...]` (1–32) | Original 128×96 hex graphics in an 8-column PNG atlas; `tiles` lists coordinates/rectangles |
-| `get_map_counters` | `context`, `graphics_revision`, optional `raw_rgba`; idle human map | Own-unit and visible-contact counters prepared with original DrawUnitBig in a 16-column atlas of 80×80 cells; stale revisions are rejected. Godot reuses the atlas during camera movement. Native local clients request `raw_rgba: true` for a bounded local RGBA8 file plus dimensions and content `asset_id`, avoiding PNG/base64/JSON encoding; the default PNG response remains supported. |
+| `get_map_counters` | `context`, `graphics_revision`, optional `raw_rgba`; idle human map | Own-unit and visible-contact counters prepared with original DrawUnitBig and DrawUnit in a 16-column atlas of 80×120 cells (`rect` selects the 80×80 counter; `small_rect` selects the 40×40 counter); stale revisions are rejected. Godot reuses the atlas during camera movement. Native local clients request `raw_rgba: true` for a bounded local RGBA8 file plus dimensions, `selected_unit` and opaque `asset_id`, avoiding PNG/base64/JSON encoding; the default PNG response remains supported. |
 | `get_systems` | none | Controller shortcut catalogue; entries are not assertions of end-to-end test coverage |
 | `get_dialog` | none | `active: false` or a native dialog descriptor |
 | `get_operation` | `operation_id` | Retained result/error, or `status: "unknown"` |
@@ -121,8 +121,13 @@ formations remain in `units`; hex terrain and sprite indices use remembered valu
 Connection settings include `native_ui: true` and an empty `frame_path`. Native mode rejects
 `get_ui_frame` and `get_map_tiles` with `native_rendering`; clients load installed source assets
 instead. `get_map_counters` is available in native mode: the original counter composition is
-rasterized once into a 16-column atlas so native tokens contain the exact silhouettes, pips and
-bars. Proton and `--compatibility-ui` explicitly set `native_ui: false`.
+rasterized and cached so native tokens contain the exact silhouettes, pips and bars.
+`raw_rgba: true` requests bounded local RGBA files. Optional `known_counter_assets` maps unit IDs
+to opaque asset IDs or numeric generations (including JSON floating point numbers). The response
+then has `partial: true`, complete visible `members`, and only changed `counters`. An empty patch
+has no image file; retain matching sprites and remove units absent from `members`. Each counter
+includes `asset_id`, `generation`, `rect` and `small_rect`. Clients upload changed counters once
+and share their textures among views. Proton and `--compatibility-ui` set `native_ui: false`.
 
 `get_native_ui` returns `native`, `context`, `graphics_revision`, `state_id`, `screen`,
 `canvas`, `ready`, `busy`, `writable`, `order_type`, `order_target_button`, `hud`, `music`,
@@ -141,10 +146,23 @@ instructions. Composed portraits and flags that exist only as temporary bitmaps 
 PNG under `graphics/segodot-cache/` and referenced like source assets; the cache is bounded. All
 paths must be resolved beneath the configured asset directory. Commands and controls are retained
 until their descriptor changes. Paint-time controller layout is captured with raster drawing
-suppressed; the portrait composer is the only routine allowed to rasterize its own temporary.
+suppressed. Source assets, counters and portraits still compose temporary pixels; unsupported
+cinematics retain an original composed-frame fallback.
+
+Overview artwork may batch adjacent rectangle/line commands as `primitives` and a `palette`.
+Each primitive is `[kind, x, y, width, height, line_width, palette_index]`, where kind 0 is a
+filled rectangle, 1 an outline rectangle and 2 a line (width/height are its endpoint delta).
+The palette contains the original RGBA arrays; primitive order is unchanged. Content widgets
+consume `art` directly without a duplicate `texts` array. Other widget artwork remains individual
+commands so document sliders can split their original hit-region artwork.
+
+`cinematic_page` describes the current Dynamic Vidcom `page`, `timer_active` and `timer_ms`.
+Short timed pages are animation frames and advance through the original controller timer;
+clients poll faster while that timer is active. Terrain-badge hints marked `terrain_details`
+contain the original multiline modifier table, displayed in a fixed, scrollable native panel.
 
 Controls have opaque `id`, `type`, `label`, `description`, `enabled`, `source` and `rect` fields.
-Types currently include button, checkbox, list, matrix, slider, content and passive hint. Lists
+Types currently include button, checkbox, list, matrix, slider, uds, content and passive hint. A `uds` document includes `content_height`, `scroll_y`, resolved `uds_captions`, and `uds_controls` (each with original `hit`, rectangle, type, key, limits/value or checked state). Lists
 include `rows`, `selected`, `art`, `item_size`, `top_item`, `header` and `visible_rows` so the
 original painted table can stay visible while native clicks map to controller rows. Matrices
 include `rows` and `columns`; sliders include `min`, `max`, `step`, `value`; checkboxes include
@@ -159,6 +177,8 @@ buttons stay interactive. Passive hints must never become actionable buttons.
 - `select`: list `target`, zero-based `row`, current `state_id`.
 - `cell`: matrix `target`, zero-based `row`/`column`, current `state_id`.
 - `value`: slider `target`, integer `value`, current `state_id`.
+- `scroll`: painted-list `target`, integer `delta` or `top_item`; changes the viewport without selecting a row.
+- `uds`: document `target`, original `hit`, `scroll_y`, optional integer slider `value`, current `state_id`. A matching opaque `control_token` also permits a retained document across unrelated descriptor revisions; a replaced document is rejected.
 - `system`: existing system ID in `system`, current `state_id`.
 - `save`: opens the native file dialog and invokes the original serializer.
 
@@ -168,6 +188,25 @@ busy, operation-conflict and replay protections apply as for existing workspace 
 are allowed across descriptor changes, but still require the current context. Original
 controllers determine order legality and costs; a native hex click scopes a coordinate override
 to that one controller call without moving the legacy camera.
+Ordinary moves may request `include_move_presentation: true` with `known_counter_assets`;
+their response bundles the refreshed `snapshot` and counter patch. Clients can fall back to
+normal reads if optional presentation data is absent. Welcome-menu Quit returns
+`ui.quit_requested: true` before the host closes its connection.
+
+Move requests can also supply numeric `known_snapshot_id`. If that exact base remains cached
+and its context/map matches, the bundled `snapshot` has `type: "world_delta"`,
+`base_snapshot_id`, complete current metadata/units/contacts, and `hex_changes` in place of
+`hexes`. Each change has `x`, `y`, a `set` dictionary of replacement fields and a `remove`
+list. Fields removed by visibility changes must be deleted. Clients validate updates against
+the base and retain unchanged hexes; a missing/mismatched base requires a full `get_snapshot`.
+Older clients or evicted bases receive an ordinary full snapshot. The host retains at most
+three bases and 65,536 hexes in total. Full snapshot road/river arrays are copied from the
+simulation so later construction cannot mutate a retained base.
+
+`get_runtime_info` includes diagnostic `table_queries` and `table_parsed_cells`. Native table
+acceleration caches parsing of immutable cell strings, with current cell references checked
+on each read. It does not cache gameplay query results. Original row allocation/copy semantics
+are retained. `SEGODOT_ORIGINAL_TABLES=1` disables both table optimizations for comparison.
 
 `rendering` counters report suppressed compositions/map paints/hex rasters/Graphics draws and
 controller layout passes. `frame_stream` is false in native mode. This does not mean the assembly
@@ -215,3 +254,19 @@ identity. Scenes with an unsupported image transform continue to use `get_cinema
 `native_cinematic` is a capability for the current page, not a promise about every event.
 Text commands include `font_px` to distinguish GDI fonts specified in pixels from points.
 The manifest's `fonts` records original font family, size, units and style for comparison.
+
+Native history and map detail additions:
+
+- `get_native_history` requires the original history screen and accepts `last_frame_id`.
+  It returns conditional `unchanged`, `frame_id`, original `step`/`steps`/`playing`, observer,
+  focus/camera, known regimes, historical owners, bounded local RGBA atlases and counter-token source regions. The first
+  response in a history context includes an observer-filtered base `world` and manifest.
+  Ownership/force/depth come from the original history matrices, never live AI formations.
+  A matching previous `last_frame_id` permits changed owner rows only (`owners_full: false`).
+  New readers receive all owner rows (`owners_full: true`); unchanged history bypasses grid scans.
+  Safe original playback controls remain available during AI processing; normal orders stay gated.
+- Native map hexes may carry `operational_logistics`, `zone`, `small_label`/type and ordered
+  `map_sprites` source regions/tints. Own formations include their original `stack_order`.
+- Counter asset IDs identify a generation and visible membership; clients must treat them as
+  opaque, retain existing sprites until replacement, and reject a stale `selected_unit` style.
+  Unchanged assets reuse their bounded local RGBA file and GPU texture.

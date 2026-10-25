@@ -23,7 +23,7 @@ func present(data: Dictionary) -> void:
 		picker.access = FileDialog.ACCESS_FILESYSTEM
 		picker.file_mode = FileDialog.FILE_MODE_SAVE_FILE if data.get("save", false) else FileDialog.FILE_MODE_OPEN_FILE
 		var filters: Array = str(data.get("filter", "")).split("|")
-		for i in range(0, filters.size() - 1, 2): picker.add_filter(str(filters[i]), str(filters[i + 1]))
+		for i in range(0, filters.size() - 1, 2): picker.add_filter(str(filters[i + 1]), str(filters[i]))
 		var directory := str(data.get("directory", "")).replace("\\", "/")
 		if directory.begins_with("Z:"): directory = directory.substr(2)
 		elif directory.begins_with("C:"): directory = runtime_dir.path_join("compatdata/pfx/drive_c").path_join(directory.substr(3))

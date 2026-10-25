@@ -67,6 +67,24 @@ func run() -> void:
 		pixels = await rendered()
 		near(pixels.get_pixel(100, 100), source.get_pixel(42, 48), "Wrapped copies retain canonical terrain texture")
 		near(pixels.get_pixel(95, 124), source.get_pixel(37, 72), "Seam bisecting column zero retains source alignment")
+	# The real planet is 110 columns wide. Floating-point modulo can round its
+	# last unwrapped column back to 110 instead of zero on a hardware GPU.
+	var planet := fixture.duplicate(true)
+	planet.map.width = 110
+	planet.hexes = []
+	for y in range(2):
+		for x in range(110):
+			planet.hexes.append({"x":x,"y":y,"terrain":0,"regime":0,"visibility":"visible"})
+	var wide_world := World.new()
+	check(wide_world.load_snapshot(planet).is_empty(),"110-column GPU seam fixture loads")
+	renderer.set_world(wide_world,func(_hex):return Color.MAGENTA)
+	for copy in [-1,0,1]:
+		renderer.camera(Vector2(100-copy*11660,100),1.0,Vector2(500,350))
+		pixels=await rendered()
+		for delta in [-50,-40,-20,-5,5,20,40]:
+			near(pixels.get_pixel(100+delta,124),source.get_pixel(posmod(42+delta,848),72),"110-column terrain renders both halves of column zero")
+	renderer.set_world(world,func(_hex):return Color.MAGENTA)
+	renderer.camera(Vector2(100,100),1.0,Vector2(500,350))
 	renderer.shader_material.set_shader_parameter("overview_grid", Vector4(48, 48, 100, 100))
 	pixels = await rendered()
 	near(pixels.get_pixel(124, 100), source.get_pixel(42, 48), "Original overview grid uses canonical source terrain")
@@ -103,6 +121,22 @@ func run() -> void:
 	patches.scale = Vector2.ONE * 1.5
 	pixels = await rendered()
 	near(pixels.get_pixel(140, 130), source.get_pixel(122, 128).lerp(backdrop.color, 0.5), "Transition source texture stays attached while panning/zooming")
+	# A transition rectangle can cross the seam from the last column into column zero.
+	# The receiving half must use column zero's texture phase, even on a 110-column map.
+	shader.set_shader_parameter("wrap_period",11660.0)
+	patches.patches=[{"destination":Rect2(11660-64,-48,128,96),"source":Rect2(0,0,128,96),"shade":Color.WHITE}]
+	patches.position=Vector2(100-11660,100)
+	patches.scale=Vector2.ONE
+	patches.queue_redraw()
+	pixels=await rendered()
+	near(pixels.get_pixel(95,124),source.get_pixel(37,72).lerp(backdrop.color,0.5),"Left half of a seam transition uses the receiving hex phase")
+	near(pixels.get_pixel(105,124),source.get_pixel(47,72).lerp(backdrop.color,0.5),"Right half of a seam transition uses the same texture phase")
+	# The neighbouring last-column rectangle reaches into column zero. Its mask
+	# must be clipped to its own hex even if the sheet contains alpha outside it.
+	patches.patches=[{"destination":Rect2(11660-106-64,0,128,96),"source":Rect2(0,0,128,96),"shade":Color.WHITE}]
+	patches.queue_redraw()
+	pixels=await rendered()
+	near(pixels.get_pixel(48,124),backdrop.color,"Last-column transitions cannot spill onto column zero's left half")
 	patches.free()
 	backdrop.free()
 	# Exercise the complete retained map: source transitions must repeat with terrain,
@@ -139,6 +173,62 @@ func run() -> void:
 	pixels = await rendered()
 	check(map.rendered_offsets.size() >= 7, "Far zoom expands retained copies to fill the viewport")
 	near(pixels.get_pixel(431,90), pixels.get_pixel(193,90), "Terrain transitions remain present beyond the original three copies")
+	# Moving a selected unit changes the operational range across many hexes. Only
+	# the tint pass should redraw; terrain, roads and labels remain retained.
+	map.zoom=1.0
+	map.pan=Vector2(60,100)
+	map._update_camera()
+	pixels=await rendered()
+	var untinted:=pixels.get_pixel(35,95)
+	map.layers["logistics_range"]=true
+	var range_fixture: Dictionary=fixture.duplicate(true)
+	range_fixture.hexes[0]["operational_logistics"]=25
+	var range_world:=World.new()
+	range_world.load_snapshot(range_fixture)
+	map.set_world(range_world)
+	pixels=await rendered()
+	near(pixels.get_pixel(35,95),untinted.lerp(Color.GREEN,0.1),"Operational range tint uses original green alpha")
+	var retained_commands: Dictionary={}
+	for node in map.overlay_root.get_children():
+		if node.has_method("_draw_counters") and not node.counters and not node.operational: retained_commands[node]=node.builds
+	var retained_cells: Texture2D=map.terrain_renderer.cells
+	range_fixture=range_fixture.duplicate(true)
+	range_fixture.hexes[0].operational_logistics=125
+	range_world=World.new()
+	range_world.load_snapshot(range_fixture)
+	map.set_world(range_world)
+	pixels=await rendered()
+	near(pixels.get_pixel(35,95),untinted.lerp(Color.BLACK,0.1),"Operational range colour updates after a move")
+	check(map.terrain_renderer.cells==retained_cells,"Range updates retain the terrain GPU cells")
+	for node in retained_commands: check(node.builds==retained_commands[node],"Range updates retain terrain, roads and label draw commands")
+	map.layers["logistics_range"]=false
+	# Labels must never cover counter estimates, including at the small-counter LOD.
+	map.wrap_render = false
+	map.layers = {"grid":false,"labels":true,"units":true}
+	world.hexes[Vector2i.ZERO]["small_label"] = "COUNTER"
+	world.hexes[Vector2i.ZERO]["small_label_type"] = 0
+	var counter_image := Image.create(80,120,false,Image.FORMAT_RGBA8)
+	counter_image.fill(Color.GOLD)
+	var counter_texture := ImageTexture.create_from_image(counter_image)
+	map.assets.counters[0] = {"texture":counter_texture,"rect":Rect2(0,0,80,80),"small_rect":Rect2(0,80,40,40)}
+	map._rebuild_overlays()
+	for counter_zoom in [1.0,0.4]:
+		map.zoom = counter_zoom
+		map.pan = Vector2(100,100)
+		map._update_camera()
+		pixels = await rendered()
+		for py in range(100,104):
+			for px in range(94,106):
+				near(pixels.get_pixel(px,py),Color.GOLD,"Counter remains opaque above labels at zoom " + str(counter_zoom))
+	# Counter ordering is local to the map; windows added after the map still cover it.
+	var hud_panel := ColorRect.new()
+	hud_panel.position = Vector2(85,85)
+	hud_panel.size = Vector2(35,35)
+	hud_panel.color = Color.DARK_RED
+	root.add_child(hud_panel)
+	pixels = await rendered()
+	near(pixels.get_pixel(100,100),Color.DARK_RED,"HUD panels occlude counters instead of counters escaping above the UI")
+	hud_panel.free()
 	# Source image colour transforms are native, ordered, and include alpha and offsets.
 	backdrop = ColorRect.new()
 	backdrop.size = Vector2(500,350)
@@ -159,6 +249,27 @@ func run() -> void:
 	art.free()
 	backdrop.free()
 	map.free()
+	# Primitive batches must keep opaque/translucent overlap, outlines and antialiased
+	# lines pixel-identical to the original individual semantic drawing commands.
+	var original_art := preload("res://scripts/native_art.gd").new()
+	root.add_child(original_art)
+	var primitive_rows: Array = []
+	var primitive_commands: Array = []
+	var palette: Array = [[0.9,0.2,0.1,1.0],[0.1,0.8,0.3,0.5],[0.2,0.3,0.9,0.8]]
+	for i in range(60):
+		var kind := i%3
+		var x := 30+i%8*16
+		var y := 30+i%7*14
+		var width := 44 if kind != 2 else 70
+		var height := 25 if kind != 2 else -15
+		primitive_rows.append([kind,x,y,width,height,2,palette.size()-1-i%3])
+		primitive_commands.append({"shape":"line" if kind==2 else "rect","x":x,"y":y,"width":width,"height":height,"line_width":2,"fill":kind==0,"color":palette[palette.size()-1-i%3]})
+	original_art.configure(primitive_commands,null)
+	var original_pixels: Image = await rendered()
+	original_art.configure([{"primitives":primitive_rows,"palette":palette}],null)
+	pixels = await rendered()
+	check(pixels.get_region(Rect2i(0,0,250,200)).get_data()==original_pixels.get_region(Rect2i(0,0,250,200)).get_data(),"Batched strategic primitives match original GPU pixels exactly")
+	original_art.free()
 	DirAccess.remove_absolute(directory.path_join("Mask.png"))
 	DirAccess.remove_absolute(directory.path_join("MixedCase.png"))
 	DirAccess.remove_absolute(directory.path_join("Other.png"))

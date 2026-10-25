@@ -8,13 +8,13 @@ namespace Segodot.Bridge
     // Presentation metadata only. No Bitmap, Graphics, DrawHex or raster serialization.
     internal static class RenderManifest
     {
-        private static string Big(string path)
+        internal static string Big(string path)
         {
             return String.IsNullOrEmpty(path) || (path.IndexOf('/') < 0 && path.IndexOf('\\') < 0) ? "" : BitmapStore.MakeBigString(path).Replace('\\', '/');
         }
         internal static object Get(GameClass game, Form1 form)
         {
-            if (!GameAdapter.Ready(game, form)) throw new BridgeError("not_ready", "Load a human turn before requesting render assets.");
+            if (!GameAdapter.Ready(game, form) && !NativeHistory.Active(form)) throw new BridgeError("not_ready", "Load a human turn before requesting render assets.");
             var terrains = new List<object>();
             for (int i = 0; i <= game.Data.LandscapeTypeCounter; i++)
             {
@@ -67,6 +67,14 @@ namespace Segodot.Bridge
             }
             var sheetCells = new List<object>();
             var fonts = new Dictionary<string, object>();
+            var attacks = new List<string>();
+            foreach(int bitmap in new[]{game.ATTACK0,game.ATTACK1,game.ATTACK2,game.ATTACK3,game.ATTACK4,game.ATTACK5}) attacks.Add(Big(BitmapStore.GetFileName(bitmap)));
+            var lightZones = new List<string>(); var darkZones = new List<string>();
+            for (int direction = 0; direction < 6; direction++)
+            {
+                lightZones.Add(Big(BitmapStore.GetFileName(game.LIGHTZONEBORDER[direction])));
+                darkZones.Add(Big(BitmapStore.GetFileName(game.LIGHTZONEBORDER[direction])));
+            }
             foreach (var field in typeof(GameClass).GetFields(System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public))
                 if (field.FieldType == typeof(System.Drawing.Font))
                 {
@@ -96,6 +104,9 @@ namespace Segodot.Bridge
                 "movement_shades", new[] { Big(BitmapStore.GetFileName(game.WHITEHEXTRANS)),
                     Big(BitmapStore.GetFileName(game.WHITEHEXTRANS2)), Big(BitmapStore.GetFileName(game.WHITEHEXTRANS3)) },
                 "fonts", fonts,
+                "history_attacks",attacks, "history_target",Big(BitmapStore.GetFileName(game.TARGETHEX)),
+                "zone_borders", lightZones, "foreign_zone_borders", darkZones,
+
                 "texture_period", new[] { 848, 768 }, "texture_offset", new[] { 42, 48 },
                 "hex_size", new[] { 128, 96 }, "column_step", 106,
                 "limitations", new[] { "Terrain transitions, height shading and original unit counters remain incomplete." });

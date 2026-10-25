@@ -154,6 +154,7 @@ namespace Segodot.Bridge
         internal static object Dispatch(GameClass game, Form1 form, Dictionary<string, object> request)
         {
             string command = (string)request["command"];
+            if (command == "get_native_history") return NativeHistory.Get(game,form,request);
             if (NativeUi.Enabled && (command == "get_ui_frame" || command == "get_map_tiles"))
                 throw new BridgeError("native_rendering", "Bitmap presentation is disabled. Use get_native_ui and source assets, or launch --compatibility-ui.");
             if (command == "get_ui_frame")
@@ -198,28 +199,49 @@ namespace Segodot.Bridge
                 if (cached is BridgeError) throw (BridgeError)cached;
                 return cached;
             }
-            if (command != "load_save" && Text(request, "context") != Context(game))
+            bool historyAction = command == "native_action" && NativeHistory.Active(form) && NativeUi.HistoryAction(request);
+            if (command != "load_save" && Text(request, "context") != Context(game)
+                && !(historyAction && Text(request,"context").StartsWith(Epoch+":",StringComparison.Ordinal)))
                 throw new BridgeError("stale_context", "The save, round or active player changed. Refresh before acting.");
             object response;
             try
             {
                 if (command == "native_action")
                 {
-                    if (GameAdapter.PresentationBusy(game) || form.Buisy || NativeDialogs.HasActive)
+                    if ((GameAdapter.PresentationBusy(game) || form.Buisy || NativeDialogs.HasActive) && !historyAction)
                         throw new BridgeError("busy", "The engine is busy.");
                     // These original controllers only change selection/navigation. Keeping
                     // the world revision avoids rebuilding every terrain chunk and counter
                     // atlas on a key release, map selection, or entry into move mode.
                     bool selection = kind == "hex" && game.EditObj.OrderType == 0 && I(request, "button", 1) == 1;
-                    bool navigationControl = NativeUi.PresentationAction(request);
+                    bool navigationControl = historyAction || NativeUi.PresentationAction(request);
                     int key = kind == "key" ? I(request, "key", -1) : -1;
                     bool navigation = kind == "key" && ((request.ContainsKey("pressed") && !Convert.ToBoolean(request["pressed"]))
                         || key == 27 || key == 77 || key == 86 || key == 78 || key == 72 || key == 115);
+                    bool ordinaryMove = kind == "hex" && game.EditObj.OrderType == 1 && game.EditObj.tempGroupMoveCounter < 0;
                     NativeUi.Apply(game, form, request);
                     if (!selection && !navigation && !navigationControl && kind != "system") Revision++;
+                    if (ordinaryMove && GameAdapter.Ready(game, form) && (game.EditObj.OrderType == 0 || game.EditObj.OrderType == 1) && game.EditObj.DoCardSlot < 0)
+                        CounterSprites.MovementRevision(Revision);
                     presentationOnly = true; // Native revision was handled before producing the response.
                     response = O("status", "applied", "context", Context(game), "graphics_revision", GraphicsRevision,
                         "ui", NativeUi.Get(game, form));
+                    if (ordinaryMove && request.ContainsKey("include_move_presentation") && Convert.ToBoolean(request["include_move_presentation"])
+                        && GameAdapter.Ready(game,form))
+                    {
+                        // Deliver the authoritative destination and matching artwork in one
+                        // reply, rather than three frontend frame/round-trip boundaries.
+                        var output = (Dictionary<string,object>)response;
+                        try
+                        {
+                            var snapshot=(Dictionary<string,object>)GameAdapter.Execute(game,form,O("command","get_snapshot"));
+                            output["snapshot"] = NativeWorldDelta.Describe(request,snapshot);
+                            var counterRequest = O("context",Context(game),"graphics_revision",GraphicsRevision,"raw_rgba",true);
+                            if(request.ContainsKey("known_counter_assets")) counterRequest["known_counter_assets"]=request["known_counter_assets"];
+                            output["counters"] = Counters(game,form,counterRequest);
+                        }
+                        catch(Exception error) { Transport.Log("Movement presentation deferred: " + error.Message); }
+                    }
                     if (request.ContainsKey("audio_after"))
                         ((Dictionary<string, object>)response)["audio_events"] = AudioFeed.Query(O("after", request["audio_after"],
                             "epoch", request.ContainsKey("audio_epoch") ? request["audio_epoch"] : ""));
@@ -234,6 +256,8 @@ namespace Segodot.Bridge
                     bool busy = form.Buisy; form.Buisy = true;
                     try
                     {
+                        int frontendCategory = -1;
+                        foreach(var window in Windows(form)) if(window is TabPrefsWindowClass2) frontendCategory = Convert.ToInt32(NativeUi.Field(window,"currentCat"));
                         form.Screeny.Dispose();
                         game.ScreenWidth = game.RealScreenWidth = width;
                         game.ScreenHeight = game.RealScreenHeight = height;
@@ -241,9 +265,14 @@ namespace Segodot.Bridge
                         form.doubleModX = form.doubleModY = 1;
                         if (!LibraryRuntime.Enabled) form.ClientSize = new Size(width, height);
                         form.Screeny = new PlayScreenClass2(ref game, form);
+                        if(frontendCategory>=0) foreach(var window in Windows(form)) if(window is TabPrefsWindowClass2)
+                        { NativeUi.SetField(window,"currentCat",frontendCategory);window.DoRefresh(); }
                         form.Screeny.FlagAllIncludingRefresh(); form.PaintScreeny();
                     }
                     finally { form.Buisy = busy; }
+                    Revision++;
+                    CounterSprites.PresentationRevision(Revision);
+                    presentationOnly = true;
                     response = O("status", "resized", "width", width, "height", height);
                 }
                 else if (command == "load_save")
@@ -304,6 +333,8 @@ namespace Segodot.Bridge
                         ClickHex(game, form, x, y, unit.Map, game.EditObj.useLeftRightClickMode && game.Data.RuleVar[701] > 0 ? 2 : 1);
                     }
                     Revision++;
+                    if(command=="select_unit") CounterSprites.PresentationRevision(Revision);
+                    presentationOnly = true; // This branch already advanced the revision.
                     string status = command != "move_unit" ? "applied" : (unit.X != I(request, "origin_x") || unit.Y != I(request, "origin_y")) ? "moved" : game.EditObj.OrderType > 0 ? "pending" : "rejected";
                     response = O("status", status, "unit", index, "x", unit.X, "y", unit.Y,
                         "order_type", game.EditObj.OrderType, "context", Context(game), "graphics_revision", GraphicsRevision);
@@ -405,7 +436,7 @@ namespace Segodot.Bridge
             return result;
         }
 
-        private static byte[] RgbaPixels(Bitmap bitmap, bool opaque)
+        internal static byte[] RgbaPixels(Bitmap bitmap, bool opaque)
         {
             var bits = bitmap.LockBits(new Rectangle(0, 0, bitmap.Width, bitmap.Height), ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
             var pixels = new byte[bitmap.Width * bitmap.Height * 4];
@@ -422,7 +453,7 @@ namespace Segodot.Bridge
             }
             return pixels;
         }
-        private static void PublishPixels(string relative, byte[] pixels)
+        internal static void PublishPixels(string relative, byte[] pixels)
         {
             string file = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "graphics", relative);
             Directory.CreateDirectory(Path.GetDirectoryName(file));
@@ -506,7 +537,8 @@ namespace Segodot.Bridge
         }
 
         private static FieldInfo Field(Type type, string name) { return AccessTools.Field(type, name); }
-        internal static WindowClass[] Windows(Form1 form) { return (WindowClass[])Field(typeof(ScreenClass), "WindowList").GetValue(form.Screeny); }
+        private static readonly WindowClass[] noWindows = new WindowClass[0];
+        internal static WindowClass[] Windows(Form1 form) { return (WindowClass[])Field(typeof(ScreenClass), "WindowList").GetValue(form.Screeny) ?? noWindows; }
         private static int[] ScreenArray(Form1 form, string name) { return (int[])Field(typeof(ScreenClass), name).GetValue(form.Screeny); }
         private static int WindowCount(Form1 form) { return (int)Field(typeof(ScreenClass), "WindowCounter").GetValue(form.Screeny); }
 
@@ -978,6 +1010,8 @@ namespace Segodot.Bridge
         }
 
         private static int counterSlot;
+        private static string counterAssetKey = "";
+        private static Dictionary<string,object> counterRaw;
         private static object Counters(GameClass game, Form1 form, Dictionary<string, object> request)
         {
             if (!GameAdapter.Ready(game, form)) throw new BridgeError("not_ready", "Counters require an idle human player's map.");
@@ -996,46 +1030,116 @@ namespace Segodot.Bridge
                 else if (unit.Regime >= 0 && unit.OnBoard < 0 && game.HandyFunctionsObj.CanWeSeeUnit(i, game.Data.Turn) > 0)
                     units.Add(i);
             }
+            CounterSprites.Prepare(game);
+            CounterSprites.Retain(units);
             var entries = new List<object>();
-            using (var atlas = new Bitmap(80 * 16, 80 * Math.Max(1, (units.Count + 15) / 16), PixelFormat.Format32bppArgb))
+            var sprites = new List<Bitmap>();
+            bool nativeCapture=NativeUi.Enabled;
+            NativeUi.Enabled=false;
+            try
             {
-                using (var graphics = Graphics.FromImage(atlas))
+                for(int i=0;i<units.Count;i++)
                 {
-                    // Counter composition is a one-time asset build, like the original counter
-                    // cache. Let the game's own GDI composition and cached sprite layers run so
-                    // the native tokens contain the exact silhouettes, pips and bars.
-                    bool nativeCapture = NativeUi.Enabled;
-                    NativeUi.Enabled = false;
-                    try
-                    {
-                        for (int i = 0; i < units.Count; i++)
-                        {
-                            int x = i % 16 * 80, y = i / 16 * 80;
-                            graphics.SetClip(new Rectangle(x, y, 80, 80));
-                            game.CustomBitmapObj.DrawUnitBig(units[i], false, graphics, x, y);
-                            entries.Add(O("unit", units[i], "rect", new[] { x, y, 80, 80 }));
-                        }
-                    }
-                    finally { NativeUi.Enabled = nativeCapture; }
-                }
-                if (NativeUi.Enabled && request.ContainsKey("raw_rgba") && Convert.ToBoolean(request["raw_rgba"]))
-                {
-                    var pixels = RgbaPixels(atlas, false);
-                    string hash;
-                    using (var sha = SHA256.Create()) hash = Convert.ToBase64String(sha.ComputeHash(pixels));
-                    counterSlot = 1 - counterSlot;
-                    string relative = "segodot-cache/counters-" + counterSlot + ".rgba";
-                    PublishPixels(relative, pixels);
-                    return O("context", Context(game), "graphics_revision", GraphicsRevision,
-                        "rgba_path", relative, "asset_id", hash, "width", atlas.Width, "height", atlas.Height, "counters", entries);
-                }
-                using (var stream = new MemoryStream())
-                {
-                    atlas.Save(stream, ImageFormat.Png);
-                    return O("context", Context(game), "graphics_revision", GraphicsRevision,
-                        "png", Convert.ToBase64String(stream.ToArray()), "counters", entries);
+                    int x=i%16*80,y=i/16*120;
+                    sprites.Add(CounterSprites.Get(game,units[i]));
+                    entries.Add(O("unit",units[i],"asset_id",CounterSprites.AssetId(units[i]),"generation",CounterSprites.Generation(units[i]),"rect",new[]{x,y,80,80},"small_rect",new[]{x,y+80,40,40}));
                 }
             }
+            finally { NativeUi.Enabled=nativeCapture; }
+            // CounterSprites only advances Built when a presentation asset changes. This
+            // identity avoids hashing/repacking 16 MiB of unchanged pixels on every poll.
+            string key=Epoch+":counters:"+CounterSprites.Built+":"+String.Join(",",units);
+            bool raw=NativeUi.Enabled && request.ContainsKey("raw_rgba") && Convert.ToBoolean(request["raw_rgba"]);
+            object knownValue;
+            if(raw && request.TryGetValue("known_counter_assets",out knownValue) && knownValue is Dictionary<string,object>)
+                return CounterChanges(game,units,sprites,(Dictionary<string,object>)knownValue);
+            if(raw && counterRaw!=null && key==counterAssetKey && File.Exists(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"graphics",(string)counterRaw["rgba_path"])))
+            {
+                var cached=new Dictionary<string,object>(counterRaw);
+                cached["context"]=Context(game);cached["graphics_revision"]=GraphicsRevision;cached["selected_unit"]=game.EditObj.UnitSelected;
+                return cached;
+            }
+            using(var atlas=new Bitmap(80*16,120*Math.Max(1,(units.Count+15)/16),PixelFormat.Format32bppArgb))
+            {
+                NativeUi.Enabled=false;
+                try
+                {
+                    using(var graphics=Graphics.FromImage(atlas))
+                        for(int i=0;i<sprites.Count;i++)
+                        {
+                            int x=i%16*80,y=i/16*120;
+                            graphics.SetClip(new Rectangle(x,y,80,120));
+                            graphics.DrawImageUnscaled(sprites[i],x,y);
+                        }
+                }
+                finally { NativeUi.Enabled=nativeCapture; }
+                if(raw)
+                {
+                    var pixels=RgbaPixels(atlas,false);
+                    counterSlot=1-counterSlot;
+                    string relative="segodot-cache/counters-"+counterSlot+".rgba";
+                    PublishPixels(relative,pixels);
+                    counterAssetKey=key;
+                    counterRaw=O("context",Context(game),"graphics_revision",GraphicsRevision,"selected_unit",game.EditObj.UnitSelected,
+                        "rgba_path",relative,"asset_id",key,"width",atlas.Width,"height",atlas.Height,"counters",entries);
+                    return counterRaw;
+                }
+                using(var stream=new MemoryStream())
+                {
+                    atlas.Save(stream,ImageFormat.Png);
+                    return O("context",Context(game),"graphics_revision",GraphicsRevision,"selected_unit",game.EditObj.UnitSelected,
+                        "png",Convert.ToBase64String(stream.ToArray()),"counters",entries);
+                }
+            }
+        }
+
+        private static int counterChangeSlot;
+        private static object CounterChanges(GameClass game,List<int> units,List<Bitmap> sprites,Dictionary<string,object> known)
+        {
+            var changed=new List<int>();
+            for(int index=0;index<units.Count;index++)
+            {
+                object previous;
+                if(known.TryGetValue(units[index].ToString(),out previous))
+                {
+                    // Godot serializes numeric generations as floating point JSON.
+                    string supplied=Convert.ToString(previous,System.Globalization.CultureInfo.InvariantCulture);
+                    decimal generation;
+                    bool matches=Decimal.TryParse(supplied,System.Globalization.NumberStyles.Float,
+                        System.Globalization.CultureInfo.InvariantCulture,out generation)
+                        ? generation==CounterSprites.Generation(units[index])
+                        : supplied==CounterSprites.AssetId(units[index]);
+                    if(matches) continue;
+                }
+                changed.Add(index);
+            }
+            var entries=new List<object>();
+            var result=O("context",Context(game),"graphics_revision",GraphicsRevision,"selected_unit",game.EditObj.UnitSelected,
+                "partial",true,"members",units,"counters",entries);
+            if(changed.Count==0) return result;
+            int columns=Math.Min(16,changed.Count);
+            using(var atlas=new Bitmap(columns*80,120*((changed.Count+columns-1)/columns),PixelFormat.Format32bppArgb))
+            {
+                bool enabled=NativeUi.Enabled;NativeUi.Enabled=false;
+                try
+                {
+                    using(var graphics=Graphics.FromImage(atlas))
+                        for(int slot=0;slot<changed.Count;slot++)
+                        {
+                            int index=changed[slot],x=slot%columns*80,y=slot/columns*120;
+                            graphics.SetClip(new Rectangle(x,y,80,120));graphics.DrawImageUnscaled(sprites[index],x,y);
+                            entries.Add(O("unit",units[index],"asset_id",CounterSprites.AssetId(units[index]),"generation",CounterSprites.Generation(units[index]),"rect",new[]{x,y,80,80},"small_rect",new[]{x,y+80,40,40}));
+                        }
+                }
+                finally {NativeUi.Enabled=enabled;}
+                counterChangeSlot=1-counterChangeSlot;
+                string path="segodot-cache/counters-changes-"+counterChangeSlot+".rgba";
+                PublishPixels(path,RgbaPixels(atlas,false));
+                var output=(Dictionary<string,object>)result;
+                output["rgba_path"]=path;output["width"]=atlas.Width;output["height"]=atlas.Height;
+                output["asset_id"]=Epoch+":counter-changes:"+CounterSprites.Built+":"+String.Join(",",changed.ConvertAll(index=>units[index]));
+            }
+            return result;
         }
 
         private static object Tiles(GameClass game, Form1 form, Dictionary<string, object> request)

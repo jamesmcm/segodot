@@ -6,6 +6,8 @@ static var texture_cache: Dictionary = {}
 var configuration_key := ""
 var manifest: Dictionary = {}
 var asset_dir := ""
+var terrain_mod_dir := ""
+var terrain_icons := false
 var layers: Dictionary = {}
 var cached_entries: Dictionary = {}
 var active := false
@@ -25,7 +27,14 @@ func _resolve(relative: String) -> String:
 	var normalized := relative.replace("\\", "/")
 	if normalized.is_absolute_path() or ".." in normalized.split("/"):
 		return ""
-	var current := asset_dir
+	if terrain_icons and not terrain_mod_dir.is_empty() and normalized.to_lower().begins_with("shadow"):
+		for root: String in [terrain_mod_dir.path_join("GraphicsAlt"),terrain_mod_dir.path_join("graphicsalt")]:
+			var alternate := _resolve_in(root,normalized)
+			if FileAccess.file_exists(alternate): return alternate
+	return _resolve_in(asset_dir,normalized)
+
+func _resolve_in(root: String, normalized: String) -> String:
+	var current := root
 	for segment in normalized.split("/", false):
 		var candidate := current.path_join(segment)
 		if FileAccess.file_exists(candidate) or DirAccess.dir_exists_absolute(candidate):
@@ -44,7 +53,7 @@ func _resolve(relative: String) -> String:
 	return current
 
 func configure(value: Dictionary, directory: String) -> String:
-	var key := directory + JSON.stringify([value.get("terrains", []), value.get("effects", [])])
+	var key := directory + terrain_mod_dir + str(terrain_icons) + JSON.stringify([value.get("terrains", []), value.get("effects", [])])
 	if active and configuration_key == key: return ""
 	configuration_key = key
 	active = false

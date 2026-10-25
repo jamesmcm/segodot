@@ -1,5 +1,6 @@
 """Supervise a native Mono assembly session and Godot; the host never receives DISPLAY."""
 import fcntl
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -28,6 +29,29 @@ def find_steam_api(steam_dir):
     return None
 
 
+def stage_game(source, runtime):
+    """Keep an installed-path change from silently reusing a different staged game."""
+    from launch import clone
+    source = source.expanduser().resolve()
+    destination = runtime / "game"
+    marker = runtime / "game-source.json"
+    previous = json.loads(marker.read_text()) if marker.is_file() else {}
+    source_hash = hashlib.sha256((source / "ShadowEmpire.exe").read_bytes()).hexdigest()
+    staged_exe = destination / "ShadowEmpire.exe"
+    changed = previous.get("path", str(source)) != str(source)
+    if staged_exe.is_file():
+        changed |= hashlib.sha256(staged_exe.read_bytes()).hexdigest() != source_hash
+    if destination.exists() and changed:
+        backup = runtime / ("game.previous-" + str(time.time_ns()))
+        destination.rename(backup)
+        print(f"Keeping the previous staged installation at {backup}", flush=True)
+    clone(source, destination)
+    temporary = marker.with_suffix(".tmp")
+    temporary.write_text(json.dumps({"path": str(source), "exe_sha256": source_hash}) + "\n")
+    temporary.replace(marker)
+    return destination
+
+
 def run(args):
     from launch import clone
     runtime = args.runtime_dir.expanduser().resolve()
@@ -48,7 +72,7 @@ def run(args):
                 check.bind(("127.0.0.1", args.port))
             except OSError:
                 raise SystemExit(f"Port {args.port} is in use.")
-        clone(args.game_dir, runtime / "game")
+        stage_game(args.game_dir, runtime)
         # Optional already-installed core fonts provide the same metrics as the reference game.
         # This copies font files only; the host neither stages nor runs a Proton prefix.
         system_fonts = args.prefix / "pfx/drive_c/windows/Fonts"
@@ -63,7 +87,7 @@ def run(args):
                        env=dict(os.environ, SHADOW_EMPIRE_DIR=str(runtime / "game")))
         steam_api = args.steam_api or find_steam_api(args.steam_dir)
         launch_args = ["--engine", "library", "--game-dir", str(args.game_dir), "--steam-dir", str(args.steam_dir),
-                       "--engine-resolution", args.engine_resolution]
+                       "--engine-resolution", args.engine_resolution, "--config", str(args.config)]
         if args.compatibility_ui: launch_args.append("--compatibility-ui")
         if args.read_only:
             launch_args.append("--read-only")
@@ -75,7 +99,7 @@ def run(args):
                       native_ui=not args.compatibility_ui, backend="mono-library", allow_write=not args.read_only,
                       offscreen_rendering=True, virtual_pointer=False, startup_save="",
                       frame_path=str(Path(shared) / "canvas.bgra") if args.compatibility_ui else "", runtime_dir=str(runtime),
-                      save_dir=str(args.prefix / "pfx/drive_c/users/steamuser/Documents/My Games/Shadow Empire"),
+                      save_dir=str(args.save_dir), settings_path=str(args.config), terrain_mod_dir=str(args.terrain_mod_dir),
                       asset_dir=str(runtime / "game/graphics"), game_dir=str(runtime / "game"),
                       launch_args=launch_args)
         for path in (runtime / "connection.json", runtime / "game/segodot-bridge.json"):

@@ -71,6 +71,7 @@ internal static class MonoHost
         HostPaths.Install(harmony);
         Patch(harmony);
         HostBitmaps.Install(harmony);
+        HostTextMetrics.Install(harmony);
         if (options.SelfTest) { HostBitmaps.Verify(); return 0; }
 
         // GameClass only requires a non-null Form1 for progress messages. An uninitialized form
@@ -94,7 +95,13 @@ internal static class MonoHost
         // session artwork before those constructors create references to the new files.
         if (NativeUi.Enabled) NativeUi.CleanCache();
         HostShell.Initialize(game, form);
-        if (String.IsNullOrEmpty(options.Save)) form.Screeny = new FirstScreenClass2(ref game, form, true);
+        if (String.IsNullOrEmpty(options.Save))
+        {
+            // Form1_Load resets this after loading editobj.txt. A staged preference file
+            // may otherwise skip the welcome menu and open an empty scenario setup.
+            game.EditObj.ShownWelcome = false;
+            form.Screeny = new FirstScreenClass2(ref game, form, true);
+        }
         else HostShell.Load(Path.GetFullPath(options.Save));
         double seconds = (DateTime.UtcNow - started).TotalSeconds;
 
@@ -166,6 +173,14 @@ internal static class MonoHost
         PreferencesTab.Install(harmony);
         BlueprintUi.Install(harmony);
         NativeRendering.Install(harmony);
+        NativeProfile.Install(harmony);
+        NativeNumbers.Install(harmony);
+        NativeScriptLiterals.Install(harmony);
+        NativeTextSearch.Install(harmony);
+        NativeDocuments.Install(harmony);
+        NativeTableLookup.Install(harmony);
+        NativeTableRows.Install(harmony);
+        DeferredCollections.Install(harmony);
         harmony.CreateClassProcessor(typeof(HistoryReportPatch)).Patch();
         harmony.CreateClassProcessor(typeof(InputBoxPatch)).Patch();
         harmony.CreateClassProcessor(typeof(FileDialogPatch)).Patch();
@@ -233,7 +248,7 @@ internal static class MonoHost
         if (String.IsNullOrEmpty(result)) return null;
         result = Path.GetFullPath(HostPaths.Resolve(result));
         if (!save && !File.Exists(result)) throw new BridgeError("invalid_argument", "The chosen file does not exist.");
-        if (!save && !within && result.EndsWith(".se1", StringComparison.OrdinalIgnoreCase))
+        if (!save && !within && HostShell.IsSaveFile(result))
         {
             string copyDirectory = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "savedgames", "picked-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(copyDirectory);

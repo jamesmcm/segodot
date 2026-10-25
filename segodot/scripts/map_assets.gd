@@ -12,6 +12,24 @@ var counters: Dictionary = {}
 var counter_revision := ""
 var unit_sprites: Dictionary = {}
 
+var history_textures: Array[ImageTexture] = []
+
+func accept_history(data: Dictionary) -> String:
+	var atlases: Array = data.get("atlases",[])
+	history_textures.resize(atlases.size())
+	for index in range(atlases.size()):
+		var atlas: Dictionary=atlases[index]
+		var path:=str(atlas.get("rgba_path",""))
+		var width:=int(atlas.get("width",0));var height:=int(atlas.get("height",0))
+		if resolver==null or not path.begins_with("segodot-cache/history-") or not path.ends_with(".rgba") or width<1 or height<1 or width>4096 or height>16384: return "Invalid history atlas."
+		var bytes:=FileAccess.get_file_as_bytes(resolver._resolve(path))
+		if bytes.size()!=width*height*4: return "Incomplete history atlas."
+		var image:=Image.create_from_data(width,height,false,Image.FORMAT_RGBA8,bytes)
+		var texture: ImageTexture=history_textures[index]
+		if texture!=null and texture.get_width()==width and texture.get_height()==height: texture.update(image)
+		else: history_textures[index]=ImageTexture.create_from_image(image)
+	return ""
+
 func retain_counters(world: RefCounted) -> void:
 	var visible: Dictionary = {}
 	for stack: Array in world.units.values():
@@ -44,35 +62,57 @@ func draw_unit(canvas: CanvasItem, unit: Dictionary, center: Vector2, world: Ref
 	canvas.draw_rect(Rect2(center + Vector2(-29, 21), Vector2(58, 5)), Color("101820"))
 	canvas.draw_rect(Rect2(center + Vector2(-29, 21), Vector2(58 * ap / 100.0, 5)), Color("a8c96a"))
 
-func accept_counters(data: Dictionary) -> String:
-	var png := str(data.get("png", ""))
-	var raw_path := str(data.get("rgba_path", ""))
-	if png.is_empty() and raw_path.is_empty(): return "Cannot decode empty formation graphics."
-	# All three views share one decode and GPU upload, including the local raw transport.
-	var key := str(data.get("asset_id", "")) if not raw_path.is_empty() else png.sha256_text()
-	var texture: Texture2D = counter_atlases.get(key)
-	if texture == null:
-		var image: Image
-		if not raw_path.is_empty():
-			if resolver == null or not raw_path.begins_with("segodot-cache/counters-") or not raw_path.ends_with(".rgba"): return "Invalid counter graphics path."
-			var width := int(data.get("width", 0))
-			var height := int(data.get("height", 0))
-			var bytes := FileAccess.get_file_as_bytes(resolver._resolve(raw_path))
-			if width < 1 or height < 1 or width > 4096 or height > 16384 or bytes.size() != width * height * 4: return "Invalid counter graphics size."
-			image = Image.create_from_data(width, height, false, Image.FORMAT_RGBA8, bytes)
-		else:
-			image = Image.new()
-			var error := image.load_png_from_buffer(Marshalls.base64_to_raw(png))
-			if error != OK: return "Cannot decode formation graphics: " + error_string(error)
-		image.generate_mipmaps()
-		texture = ImageTexture.create_from_image(image)
-		if counter_atlases.size() >= 2: counter_atlases.erase(counter_atlases.keys()[0])
-		counter_atlases[key] = texture
+func known_counter_assets() -> Dictionary:
+	var known: Dictionary = {}
+	for unit: int in counters:
+		if counters[unit].has("asset_id"): known[str(unit)] = counters[unit].get("generation",counters[unit].asset_id)
+	return known
 
-	var next: Dictionary = {}
-	for counter: Dictionary in data.get("counters", []):
-		var rect: Array = counter.rect
-		next[int(counter.unit)] = {"texture": texture, "rect": Rect2(rect[0], rect[1], rect[2], rect[3])}
+func accept_counters(data: Dictionary) -> String:
+	var entries: Array = data.get("counters",[])
+	var partial := bool(data.get("partial",false))
+	var next: Dictionary = counters.duplicate() if partial else {}
+	if not entries.is_empty():
+		var png := str(data.get("png", ""))
+		var raw_path := str(data.get("rgba_path", ""))
+		if png.is_empty() and raw_path.is_empty(): return "Cannot decode empty formation graphics."
+		var key := str(data.get("asset_id", "")) if not raw_path.is_empty() else png.sha256_text()+":"+str(hash(entries))
+		var patch: Dictionary = counter_atlases.get(key,{})
+		if patch.is_empty():
+			var image: Image
+			if not raw_path.is_empty():
+				if resolver == null or not raw_path.begins_with("segodot-cache/counters-") or not raw_path.ends_with(".rgba") or raw_path.contains(".."): return "Invalid counter graphics path."
+				var width := int(data.get("width", 0))
+				var height := int(data.get("height", 0))
+				var bytes := FileAccess.get_file_as_bytes(resolver._resolve(raw_path))
+				if width < 1 or height < 1 or width > 4096 or height > 16384 or bytes.size() != width * height * 4: return "Invalid counter graphics size."
+				image = Image.create_from_data(width, height, false, Image.FORMAT_RGBA8, bytes)
+			else:
+				image = Image.new()
+				var error := image.load_png_from_buffer(Marshalls.base64_to_raw(png))
+				if error != OK: return "Cannot decode formation graphics: " + error_string(error)
+			for counter: Dictionary in entries:
+				var r: Array = counter.rect
+				var small: Array = counter.get("small_rect",r)
+				var large_rect := Rect2i(int(r[0]),int(r[1]),int(r[2]),int(r[3]))
+				var small_rect := Rect2i(int(small[0]),int(small[1]),int(small[2]),int(small[3]))
+				var bounds := large_rect.merge(small_rect)
+				if not Rect2i(Vector2i.ZERO,image.get_size()).encloses(bounds): return "Counter source region exceeds its image."
+				var tile := image.get_region(bounds)
+				tile.generate_mipmaps()
+				# Keep exact original pixels, but upload just this counter when it changes.
+				# A move must not regenerate/upload the whole 16 MiB atlas.
+				large_rect.position -= bounds.position
+				small_rect.position -= bounds.position
+				patch[int(counter.unit)] = {"texture":ImageTexture.create_from_image(tile),"rect":Rect2(large_rect),"small_rect":Rect2(small_rect),"asset_id":str(counter.get("asset_id",key+":"+str(counter.unit))),"generation":counter.get("generation",counter.get("asset_id",key+":"+str(counter.unit)))}
+			if counter_atlases.size() >= 2: counter_atlases.erase(counter_atlases.keys()[0])
+			counter_atlases[key] = patch
+		for unit: int in patch: next[unit] = patch[unit]
+	if partial:
+		var members: Dictionary = {}
+		for unit in data.get("members",[]): members[int(unit)]=true
+		for unit: int in next.keys():
+			if not members.has(unit): next.erase(unit)
 	counters = next
 	counter_revision = str(data.get("graphics_revision", ""))
 	return ""
@@ -82,6 +122,11 @@ var resolver: Control
 var arrow_sheet: Texture2D
 var arrow_cells: Array = []
 var movement_shades: Array[Texture2D] = []
+var zone_borders: Array[Texture2D] = []
+var foreign_zone_borders: Array[Texture2D] = []
+var history_attacks: Array[Texture2D] = []
+var history_target: Texture2D
+var operational_hex: Texture2D
 
 func texture_for(relative: String) -> Texture2D:
 	if resolver == null or relative.is_empty() or relative.to_lower().ends_with("/trans.bmp"): return null
@@ -97,6 +142,14 @@ func texture_for(relative: String) -> Texture2D:
 
 func configure(manifest: Dictionary, renderer: Control) -> void:
 	resolver = renderer
+	history_attacks.clear()
+	for path: String in manifest.get("history_attacks",[]): history_attacks.append(texture_for(path))
+	history_target = texture_for(str(manifest.get("history_target","")))
+	zone_borders.clear()
+	foreign_zone_borders.clear()
+	for path: String in manifest.get("zone_borders",[]): zone_borders.append(texture_for(path))
+	for path: String in manifest.get("foreign_zone_borders",[]): foreign_zone_borders.append(texture_for(path))
+	operational_hex = texture_for(str(manifest.get("operational_hex","")))
 	arrow_sheet = texture_for(str(manifest.get("arrow_sheet", "")))
 	arrow_cells = manifest.get("arrow_cells", [])
 	movement_shades.clear()
@@ -166,6 +219,8 @@ func draw_terrain(canvas: CanvasItem, hex: Dictionary, center: Vector2, shade: C
 
 func build_transitions(map: Control, groups: Dictionary, parent: Node2D, offsets: Array = [0.0]) -> void:
 	if not map.terrain_renderer.active or sheet_cells.size() != 64: return
+	for material: ShaderMaterial in transition_materials.values():
+		material.set_shader_parameter("wrap_period",map.map_period if map.wrap else 0.0)
 	var order: Array = transition_materials.keys()
 	order.sort_custom(func(a, b): return int(terrains[a].get("z", 0)) < int(terrains[b].get("z", 0)))
 	# Compute from fog-filtered presentation data. Unknown neighbors never disclose terrain.
@@ -206,6 +261,8 @@ func build_transitions(map: Control, groups: Dictionary, parent: Node2D, offsets
 				patches.position.x = offset
 				patches.set_meta("bounds", map.chunk_bounds(group))
 				patches.set_meta("offset", offset)
+				patches.set_meta("terrain_transition",true)
+				patches.set_meta("group",group)
 				parent.add_child(patches)
 
 func draw_edges(canvas: CanvasItem, key: String, values: Array, center: Vector2, shade: Color) -> bool:

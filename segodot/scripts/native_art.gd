@@ -7,7 +7,9 @@ var commands: Array = []
 var assets: RefCounted
 var prepared: Array = []
 static var font_catalogs: Dictionary = {}
+static var font_matches: Dictionary = {}
 var fonts: Dictionary = {}
+var resolved_fonts: Dictionary = {}
 var regular: Font = ThemeDB.fallback_font
 var bold: Font = ThemeDB.fallback_font
 var italic: Font = ThemeDB.fallback_font
@@ -20,6 +22,7 @@ func configure(value: Array, source_assets: RefCounted, split_transforms := true
 		child.queue_free()
 	commands = value
 	assets = source_assets
+	resolved_fonts = {}
 	texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
 	if assets != null and assets.resolver != null:
@@ -50,6 +53,8 @@ func configure(value: Array, source_assets: RefCounted, split_transforms := true
 			catalog["*"] = [plain, heavy, slanted]
 			font_catalogs[directory] = catalog
 		fonts = font_catalogs[directory]
+		if not font_matches.has(directory): font_matches[directory] = {}
+		resolved_fonts = font_matches[directory]
 		var trio: Array = fonts.get("*", [ThemeDB.fallback_font, ThemeDB.fallback_font, ThemeDB.fallback_font])
 		regular = trio[0]
 		bold = trio[1]
@@ -85,7 +90,7 @@ func configure(value: Array, source_assets: RefCounted, split_transforms := true
 			if assets == null or assets.resolver == null: continue
 			var texture: Texture2D = assets.texture_for(str(entry.image_path))
 			if texture != null: prepared.append({"entry": entry, "texture": texture})
-		elif entry.has("text") or entry.has("shape"): prepared.append({"entry": entry})
+		elif entry.has("text") or entry.has("shape") or entry.has("primitives"): prepared.append({"entry": entry})
 	queue_redraw()
 
 func _add_run(block: Array) -> Control:
@@ -117,6 +122,11 @@ func _font(entry: Dictionary) -> Font:
 	var family := str(entry.get("font_family", "")).to_lower().strip_edges()
 	var heavy := bool(entry.get("bold", false))
 	var slanted := bool(entry.get("italic", false))
+	var key := family + ":" + str(heavy) + ":" + str(slanted)
+	if not resolved_fonts.has(key): resolved_fonts[key] = _resolve_font(family,heavy,slanted)
+	return resolved_fonts[key]
+
+func _resolve_font(family: String, heavy: bool, slanted: bool) -> Font:
 	if family.is_empty(): return bold if heavy and not slanted else italic if slanted and not heavy else regular
 	# GDI reports names such as "Arial Narrow by Archivo Narrow"; the first segment is the
 	# requested face and the second is the resolved fallback.
@@ -160,6 +170,15 @@ func _draw() -> void:
 		if item.has("texture"):
 			var region: Array = entry.source_rect
 			draw_texture_rect_region(item.texture, Rect2(point, Vector2(float(entry.width), float(entry.height))), Rect2(float(region[0]), float(region[1]), float(region[2]), float(region[3])))
+		elif entry.has("primitives"):
+			for primitive: Array in entry.primitives:
+				var rgba: Array = entry.palette[int(primitive[6])]
+				var tint := Color(float(rgba[0]),float(rgba[1]),float(rgba[2]),float(rgba[3]))
+				var origin := Vector2(float(primitive[1]),float(primitive[2]))
+				var extent := Vector2(float(primitive[3]),float(primitive[4]))
+				if int(primitive[0]) == 2: draw_line(origin,origin+extent,tint,float(primitive[5]),true)
+				elif int(primitive[0]) == 0: draw_rect(Rect2(origin,extent),tint)
+				else: draw_rect(Rect2(origin,extent),tint,false,float(primitive[5]))
 		elif entry.has("shape"):
 			var extent := Vector2(float(entry.width), float(entry.height))
 			var width := float(entry.get("line_width", 1))
@@ -184,6 +203,19 @@ func _draw() -> void:
 				text = replacement
 			# Fonts can be specified in pixels or points. Keep the original physical size.
 			var font_size := maxi(9, int(round(float(entry.get("font_px", float(entry.get("font_size", 14)) * (96.0 / 72.0))))))
+			if entry.has("layout_width"):
+				if not item.has("paragraph"):
+					var paragraph := TextParagraph.new()
+					paragraph.add_string(text,font,font_size)
+					paragraph.width = float(entry.layout_width)
+					paragraph.alignment = int(entry.get("text_alignment",0))
+					paragraph.break_flags = TextServer.BREAK_MANDATORY | TextServer.BREAK_WORD_BOUND | TextServer.BREAK_ADAPTIVE
+					item["paragraph"] = paragraph
+				var paragraph: TextParagraph = item.paragraph
+				var vertical := int(entry.get("vertical_alignment",0))
+				if vertical > 0: point.y += maxf(0,float(entry.get("layout_height",0))-paragraph.get_size().y) * (0.5 if vertical == 1 else 1.0)
+				paragraph.draw(get_canvas_item(),point,color)
+				continue
 			var original_width := width_override if width_override >= 0 else float(entry.get("width", 0))
 			var measured := font.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size).x
 			# Use a naturally larger, antialiased face first. Only shrink the point size when

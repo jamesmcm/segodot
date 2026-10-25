@@ -84,7 +84,7 @@ def prepare(args):
               "frame_path": str(args.frame_path), "offscreen_rendering": not args.current_display,
               "virtual_pointer": not args.current_display,
               "startup_save": "savedgames/segodot-test.se1" if args.save else "",
-              "save_dir": str(args.prefix / "pfx/drive_c/users/steamuser/Documents/My Games/Shadow Empire"),
+              "save_dir": str(LOCAL / "compatdata/pfx/drive_c/users/steamuser/Documents/My Games/Shadow Empire"),
               "asset_dir": str(args.game_dir / "graphics"), "game_dir": str(args.game_dir),
               "runtime_dir": str(LOCAL), "launch_args": launch_args}
     for path in (LOCAL / "connection.json", LOCAL / "game/segodot-bridge.json"):
@@ -101,7 +101,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--engine", choices=("library", "proton"), default="library", help="Native assembly host (default) or original Proton oracle")
     parser.add_argument("--steam-api", type=Path, help="Installed native 64-bit libsteam_api.so for Steam entitlement queries")
-    parser.add_argument("--game-dir", type=Path, default=Path(os.environ.get("SHADOW_EMPIRE_DIR", DEFAULT_STEAM / "steamapps/common/Shadow Empire")))
+    parser.add_argument("--game-dir", type=Path, default=os.environ.get("SHADOW_EMPIRE_DIR"))
+    parser.add_argument("--config", type=Path, default=Path.home() / ".segodot/settings.toml")
+    parser.add_argument("--save-dir", type=Path, help="Native save directory (default ~/.segodot/saves)")
+    parser.add_argument("--terrain-mod-dir", type=Path, help="Optional DasTactic terrain mod directory")
     parser.add_argument("--prefix", type=Path, default=DEFAULT_STEAM / "steamapps/compatdata/1154840")
     parser.add_argument("--steam-dir", type=Path, default=DEFAULT_STEAM)
     parser.add_argument("--proton", type=Path, default=DEFAULT_STEAM / "steamapps/common/Proton - Experimental/proton")
@@ -118,6 +121,8 @@ def main():
     parser.add_argument("--engine-resolution", default="1920x1080", help="Background engine canvas, e.g. 2560x1440")
     parser.add_argument("--metrics-file", type=Path, help="Write native UI responsiveness counters once per second")
     args = parser.parse_args()
+    from settings import configure
+    configure(args)
     if args.current_display and args.private_display:
         parser.error("Choose either --current-display or --private-display")
     try:

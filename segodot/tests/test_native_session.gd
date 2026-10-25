@@ -27,6 +27,15 @@ func run() -> void:
  while app.map_view.assets.counters.is_empty() and Time.get_ticks_msec()<deadline: await process_frame
  check(not app.map_view.assets.counters.is_empty(),"Original counters are composed and loaded")
  await capture("startup-map")
+ app.minimap.visible = true
+ await capture("minimap-fresh")
+ var mini_image: Image = app.minimap.viewport.get_texture().get_image()
+ var mini_colors: Dictionary = {}
+ for y in range(0,mini_image.get_height(),8):
+  for x in range(0,mini_image.get_width(),8):mini_colors[mini_image.get_pixel(x,y).to_rgba32()]=true
+ check(mini_colors.size()>5,"Showing the minimap renders its latest cached world and formations")
+ app.minimap.visible = false
+ var mini_builds: int = app.minimap.map.overlay_builds
  var units: Array = []
  for stack: Array in app.world.units.values(): units.append_array(stack)
  var missing_frames := 0
@@ -41,6 +50,7 @@ func run() -> void:
   check(app.last_snapshot_revision != previous_revision, "Selection refresh reaches the native snapshot")
   check(app.map_view.selected_unit == int(unit.index), "Native stack displays the controller-selected formation")
  check(missing_frames == 0, "Formation sprites stay present in every frame during repeated selection")
+ check(app.minimap.map.overlay_builds==mini_builds,"Repeated snapshots retain minimap chunk nodes")
  if not app.map_view.assets.counters.is_empty() and not app.minimap.map.assets.counters.is_empty():
   var id: int = app.map_view.assets.counters.keys()[0]
   check(app.map_view.assets.counters[id].texture == app.minimap.map.assets.counters[id].texture, "Map and minimap share the counter GPU texture")

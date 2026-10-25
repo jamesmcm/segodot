@@ -15,8 +15,88 @@ func run() -> void:
 	app.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	root.add_child(app)
 	await process_frame
+	var font_art := preload("res://scripts/native_art.gd").new()
+	var face := SystemFont.new()
+	var alternate := SystemFont.new()
+	font_art.regular = face
+	font_art.fonts = {"example face:false:false":alternate}
+	for family: String in ["", "Example Face", "example", "Example Face by Fallback", "Unknown Face"]:
+		for style: int in range(4):
+			var entry := {"font_family":family,"bold":bool(style&1),"italic":bool(style&2)}
+			var expected: Font = font_art._resolve_font(family.to_lower(),bool(style&1),bool(style&2))
+			check(font_art._font(entry)==expected and font_art._font(entry)==expected,"Cached font matching returns the original font object")
+	font_art.fonts = {"example face:false:false":face}
+	font_art.configure([],null)
+	check(font_art._font({"font_family":"Example Face"})==face,"Reconfiguring font sources resets local matches")
+	font_art.free()
 	var data: Dictionary = JSON.parse_string(FileAccess.get_file_as_string("res://../protocol/examples/snapshot.json"))
+	var original := World.new()
+	check(original.load_snapshot(data).is_empty(),"Full world fixture loads")
+	var patch := data.duplicate(true)
+	patch.type = "world_delta"
+	patch.base_snapshot_id = data.snapshot_id
+	patch.snapshot_id = 2
+	patch.hexes = [data.hexes[0].duplicate(true)]
+	patch.hexes[0].erase("location")
+	patch.hexes[0].visibility = "remembered"
+	var updated := World.new()
+	check(updated.load_delta(patch,original).is_empty(),"Map delta loads against its exact base")
+	check(updated.hexes.size()==original.hexes.size() and not updated.hexes[Vector2i.ZERO].has("location"),"Delta retains other hexes and removes stale fields")
+	check(original.hexes[Vector2i.ZERO].has("location") and original.data.snapshot_id==1,"Delta cannot mutate its retained base")
+	var full_updated := World.new()
+	check(full_updated.load_snapshot(updated.data).is_empty() and full_updated.hexes==updated.hexes,"Reconstructed snapshot validates identically to a full snapshot")
+	check(updated.changes_from(original)==full_updated.changes_from(original),"Delta and full-snapshot dirty regions agree")
+	var fields := patch.duplicate(true)
+	fields.erase("hexes")
+	fields.hex_changes = [{"x":0,"y":0,"set":{"visibility":"remembered"},"remove":["location"]}]
+	var compact := World.new()
+	check(compact.load_delta(fields,original).is_empty() and compact.data==updated.data,"Compact field changes reconstruct the exact full snapshot")
+	var bad_fields := fields.duplicate(true)
+	bad_fields.hex_changes[0].set["x"] = 1
+	check(not World.new().load_delta(bad_fields,original).is_empty(),"Field changes cannot alter tile coordinates")
+	bad_fields = fields.duplicate(true)
+	bad_fields.hex_changes[0].remove.append("visibility")
+	bad_fields.hex_changes[0].set.erase("visibility")
+	check(not World.new().load_delta(bad_fields,original).is_empty(),"Removing a required field is rejected")
+	var invalid := patch.duplicate(true)
+	invalid.base_snapshot_id = -1
+	check(not World.new().load_delta(invalid,original).is_empty(),"Wrong delta base is rejected")
+	invalid = patch.duplicate(true)
+	invalid.hexes.append(invalid.hexes[0])
+	check(not World.new().load_delta(invalid,original).is_empty(),"Duplicate delta coordinates are rejected")
+	invalid = patch.duplicate(true)
+	invalid.hexes[0].roads = [0]
+	check(not World.new().load_delta(invalid,original).is_empty(),"Delta uses full-snapshot field validation")
 	app._accept_world(data)
+	var mini_builds: int = app.minimap.map.overlay_builds
+	app.minimap.set_world(updated)
+	check(app.minimap.map.overlay_builds==mini_builds,"Same-size minimap updates retain their chunk nodes")
+	app.minimap.visible = false
+	app.minimap.set_world(original)
+	check(app.minimap.viewport.render_target_update_mode==SubViewport.UPDATE_DISABLED,"Hidden minimap updates do not render an offscreen planet")
+	var refreshes: int = app.minimap.image_refreshes
+	app.minimap.visible = true
+	await process_frame
+	check(app.minimap.image_refreshes>refreshes,"Showing the minimap refreshes its latest world")
+	app.minimap.viewport.render_target_update_mode = SubViewport.UPDATE_DISABLED
+	app.minimap.accept_counters({"context":"","graphics_revision":"","partial":true,"members":[],"counters":[]})
+	check(app.minimap.viewport.render_target_update_mode==SubViewport.UPDATE_ONCE,"New counter images refresh the visible minimap cache")
+	var mini_start: Vector2 = app.minimap.position
+	var drag_press := InputEventMouseButton.new()
+	drag_press.button_index = MOUSE_BUTTON_LEFT
+	drag_press.pressed = true
+	app.minimap.header.gui_input.emit(drag_press)
+	var drag_motion := InputEventMouseMotion.new()
+	drag_motion.relative = Vector2(-80,-60)
+	app.minimap.header.gui_input.emit(drag_motion)
+	drag_press.pressed = false
+	app.minimap.header.gui_input.emit(drag_press)
+	check(app.minimap.position==mini_start+drag_motion.relative,"Minimap title drags the window")
+	app.minimap.set_frame({})
+	check(app.minimap.position==mini_start+drag_motion.relative,"Minimap placement survives frame updates")
+	app.minimap.close_button.pressed.emit()
+	check(not app.minimap.visible,"Minimap closes from its own title bar")
+	app.minimap.set_world(app.world)
 	var panels := [
 		{"name":"ResourceWindowClass2","order":0,"position":[0,0],"size":[1920,75],"texts":[],"controls":[
 			{"id":"end","type":"button","label":"End your turn","description":"End your turn","source":"ButtonPartClass","rect":[1856,9,54,39],"art":[]}]},
@@ -37,7 +117,14 @@ func run() -> void:
 	var right: Control = app.hud.panel_nodes.get("RightSideBar:2")
 	check(right != null and right.position == Vector2(1735,75), "Panels retain original window coordinates")
 	check(right.mouse_filter == Control.MOUSE_FILTER_IGNORE, "Transparent sidebars leave map space visible and clickable")
-	check(app.minimap.inset_right >= 185 and app.minimap.inset_bottom >= 300, "Minimap stays clear of the side and bottom panels")
+	check(app.minimap.inset_right >= 185 * app.hud.canvas_root.scale.x and app.minimap.inset_bottom >= 300 * app.hud.canvas_root.scale.y, "Minimap stays clear of the side and bottom panels")
+	var terrain_text := "TROOPTYPE      MX-ENTR\nInfantry       100\nVehicles        50"
+	app.hud._show_terrain({"label":"Ruins<FIXEDSYS>","description":terrain_text},Rect2(1500,768,150,90))
+	await process_frame
+	check(app.hud.terrain_body.text==terrain_text,"Terrain details retain original newlines and table columns")
+	check(app.hud.terrain_info.position.y+app.hud.terrain_info.size.y<=768,"Terrain details sit above the terrain badge")
+	check(app.hud.terrain_body.editable==false and app.hud.terrain_body.wrap_mode==TextEdit.LINE_WRAPPING_NONE,"Terrain table is read-only and scrollable without flattening columns")
+	app.hud.terrain_info.hide()
 	app._action({"kind":"click","target":"end","state_id":"first"})
 	check(app.actions.back().target == "end", "Original hit regions dispatch their controller id")
 	var region_button: Button = app.hud.panel_nodes["LeftSideBar:1"].find_children("*", "Button", true, false)[0]
@@ -85,6 +172,10 @@ func run() -> void:
 	app.map_view.wrap_render = false
 	check(app.map_view.coordinate_at(Vector2(3 * 106.0 + 5.0, 24.0)) == Vector2i(-1,-1), "Finite strategic overviews do not select invisible wrapped copies")
 	app.map_view.wrap_render = true
+	app.map_view.zoom = 0.025
+	app.map_view._update_camera()
+	check(app.map_view.zoom * app.map_view.map_period >= app.map_view.size.x - 0.01, "Gameplay zoom cannot reveal multiple world periods")
+	check(app.map_view.rendered_offsets.size() <= 3, "Gameplay wrap rendering keeps at most the adjacent copies")
 	# A revision must never replace a complete counter with a temporary fallback. Removed
 	# and newly hidden contacts must nevertheless vanish as soon as the snapshot changes.
 	wrapped["context"] = "counter-session:1:0"
@@ -97,10 +188,17 @@ func run() -> void:
 	var atlas := {"context":wrapped.context,"graphics_revision":wrapped.graphics_revision,"png":Marshalls.raw_to_base64(counter_image.save_png_to_buffer()),"counters":[{"unit":0,"rect":[0,0,80,80]}]}
 	check(app.map_view.accept_counters(atlas).is_empty(), "Counter atlas loads")
 	var old_texture: Texture2D = app.map_view.assets.counters[0].texture
+	var same_counters := {"context":wrapped.context,"graphics_revision":wrapped.graphics_revision,"partial":true,"members":[0],"counters":[]}
+	check(app.map_view.accept_counters(same_counters).is_empty() and app.map_view.assets.counters[0].texture == old_texture,"An unchanged counter response retains the original GPU image without an upload")
+	var retained_builds: int = app.map_view.overlay_builds
+	atlas.graphics_revision = wrapped.graphics_revision
+	app.map_view.accept_counters(atlas)
+	check(app.map_view.overlay_builds == retained_builds, "Counter refreshes retain terrain and transition chunks")
 	wrapped.graphics_revision = "counter-session:2"
 	var refreshed := World.new()
 	refreshed.load_snapshot(wrapped)
 	app.map_view.set_world(refreshed)
+	check(app.map_view.overlay_builds == retained_builds, "A unit-only world revision retains terrain, labels and transition chunks")
 	check(app.map_view.assets.counters.has(0) and app.map_view.assets.counters[0].texture == old_texture, "Selection revision retains the displayed counter atlas")
 	var bad_atlas := atlas.duplicate(true)
 	bad_atlas.graphics_revision = wrapped.graphics_revision
@@ -113,12 +211,26 @@ func run() -> void:
 	refreshed.load_snapshot(wrapped)
 	app.map_view.set_world(refreshed)
 	check(app.map_view.assets.counters.is_empty(), "Counters for removed or concealed formations are pruned immediately")
+	var operational := wrapped.duplicate(true)
+	operational.graphics_revision = "counter-session:3"
+	operational.hexes[0]["operational_logistics"] = 75
+	refreshed = World.new()
+	refreshed.load_snapshot(operational)
+	app.map_view.set_world(refreshed)
+	check(app.map_view.overlay_builds == retained_builds,"Operational logistics changes redraw retained chunks without rebuilding terrain")
 	var retry_channel: Node = app._channel()
 	app.want_world = false
 	app.want_counters = true
 	retry_channel.command_failed.emit("get_map_counters", "stale_context", "Refresh formation graphics")
 	retry_channel.failed.emit("stale_context: Refresh formation graphics")
 	check(app.want_world and not app.want_counters, "A raced atlas request refreshes the snapshot before retrying")
+	app.resize_pending = true
+	retry_channel.command_failed.emit("resize_canvas","busy","Simulation is running")
+	retry_channel.failed.emit("busy: Simulation is running")
+	check(not app.resize_pending and app.toast.text!="busy: Simulation is running","A raced canvas resize retries without covering turn playback")
+	retry_channel.command_failed.emit("hover_hex","busy","Simulation is running")
+	retry_channel.failed.emit("busy: Simulation is running")
+	check(app.toast.text!="busy: Simulation is running","A raced hover preview does not report an order failure")
 	app.map_view.set_world(app.world)
 	app.map_view.set_path({"path":[[5,5],[4,5]],"group_paths":[[[5,5],[5,4],[4,4]]],"mouse_over":[5,5]})
 	check(app.map_view.path_groups.size() == 1, "Group movement paths reach the native map")
@@ -207,6 +319,16 @@ func run() -> void:
 	stale["state_id"] = "stale"
 	app._accept_ui(stale)
 	check(app.ui.state_id == "newer", "A delayed presentation response cannot roll back an input response")
+	app.ui["native_history"] = true
+	var history := {"frame_id":"history:0","atlases":[],"tokens":[],"owners":[],"camera":[20,28,0],"focus":[-1,-1]}
+	app._accept_history(history)
+	var history_zoom: float = 0.5 * app.hud.canvas_root.scale.x
+	var history_pan: Vector2 = app.hud.canvas_root.position + (Vector2(64,48)-Vector2(2120,2688))*history_zoom
+	check(is_equal_approx(app.map_view.zoom,history_zoom) and app.map_view.pan.is_equal_approx(history_pan), "History step zero uses source camera and fitted UI coordinates even without a focused battle")
+	app.map_view.pan += Vector2(10,20)
+	history["frame_id"] = "history:1"
+	app._accept_history(history)
+	check(app.map_view.pan.is_equal_approx(history_pan+Vector2(10,20)), "History does not reset local panning when the source camera is unchanged")
 	app.queue_free()
 	for i in range(3): await process_frame
 	print("Native frontend checks: ", "PASS" if errors==0 else "FAIL")

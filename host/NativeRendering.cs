@@ -9,6 +9,7 @@ using WindowsApplication1;
 internal static class NativeRendering
 {
     private static readonly Bitmap emptyHex = new Bitmap(128, 96);
+    private static readonly bool originalBlits = Environment.GetEnvironmentVariable("SEGODOT_ORIGINAL_BLITS") == "1";
     internal static void Install(Harmony harmony)
     {
         NativeUi.IgnoreArtwork(emptyHex);
@@ -37,6 +38,8 @@ internal static class NativeRendering
                 harmony.Patch(method, postfix: new HarmonyMethod(typeof(NativeRendering), "BitmapCloned"));
         harmony.Patch(AccessTools.Method(typeof(Graphics), "FromImage", new[] { typeof(Image) }),
             postfix: new HarmonyMethod(typeof(NativeRendering), "GraphicsCreated"));
+        harmony.Patch(AccessTools.Method(typeof(LoadWindow), "View"), prefix: new HarmonyMethod(typeof(NativeRendering), "Refresh"));
+        harmony.Patch(AccessTools.Method(typeof(UDSPartClass), "MakeBitmap"), prefix: new HarmonyMethod(typeof(NativeRendering), "DocumentRebuilt"));
         foreach (var method in AccessTools.GetDeclaredMethods(typeof(DrawMod)))
         {
             if (method.ReturnType == typeof(void) && method.Name.IndexOf("DrawText", StringComparison.OrdinalIgnoreCase) >= 0)
@@ -68,6 +71,9 @@ internal static class NativeRendering
         foreach (var method in AccessTools.GetDeclaredMethods(typeof(CustomBitmapClass)))
             if (method.Name == "DrawUnitBig" || method.Name == "DrawUnit")
                 harmony.Patch(method, postfix: new HarmonyMethod(typeof(NativeRendering), "CounterComposed"));
+        foreach (var method in AccessTools.GetDeclaredMethods(typeof(CustomBitmapClass)))
+            if (method.Name == "DrawLeaderPortrait" || method.Name == "DrawLeaderPortrait_NewGfx")
+                harmony.Patch(method, postfix: new HarmonyMethod(typeof(NativeRendering), "PortraitComposed"));
         // Loading a save rebuilds bitmap caches (terrain, flags, regime counters, sprites). Those
         // are asset construction, not screen presentation; let them compose normally.
         foreach (var method in AccessTools.GetDeclaredMethods(typeof(DataClass)))
@@ -96,6 +102,7 @@ internal static class NativeRendering
     private static void Trapezoid(Graphics objGraphics) { NativeUi.UnsupportedSceneDraw(objGraphics); }
     private static void ComposePrefix(ref bool __state) { __state = NativeUi.ComposeArt; NativeUi.ComposeArt = true; }
     private static void ComposePostfix(bool __state) { NativeUi.ComposeArt = __state; }
+    private static void PortraitComposed(Bitmap __result) { NativeUi.ComposedPortrait(__result); }
     private static void CounterComposed(MethodBase __originalMethod, Graphics toG, int tx, int ty)
     {
         if (NativeUi.Enabled && toG != null) NativeUi.ComposedRegion(toG, tx, ty, __originalMethod.Name == "DrawUnitBig" ? 80 : 40);
@@ -133,9 +140,23 @@ internal static class NativeRendering
             new Rectangle((int)__args[2], (int)__args[3], source.Width, source.Height));
         else NativeUi.CopyText(source, target, new Rectangle((int)__args[2], (int)__args[3], (int)__args[4], (int)__args[5]),
             new Rectangle((int)__args[6], (int)__args[7], (int)__args[4], (int)__args[5]));
-        return NativeUi.ComposeArt || !NativeUi.LayoutOnly;
+        // Normal UI pixels are represented by the commands above. Keep actual copies
+        // for asset construction and compatibility composition, not invisible UI surfaces.
+        return NativeUi.ComposeArt || (originalBlits && !NativeUi.LayoutOnly);
     }
     private static void Refresh(object __instance) { NativeUi.ResetText(__instance); }
+    private static void DocumentRebuilt(UDSPartClass __instance)
+    {
+        if (!NativeUi.Enabled) return;
+        // MakeBitmap reloads and disposes all element backgrounds, but the original
+        // forgets their counter. Repeated native edits otherwise hit its 199-slot cap
+        // and silently lose buttons/flags. Keep resolved values and handlers intact.
+        NativeUi.SetField(__instance,"backBitmapCounter",-1);
+        NativeUi.SetField(__instance,"lastY",0);
+        var paper=NativeUi.Field(__instance,"paper") as Bitmap;
+        if(paper!=null) {paper.Dispose();NativeUi.SetField(__instance,"paper",null);}
+        NativeUi.ResetText(__instance);
+    }
     private static bool Draw(Graphics __instance, MethodBase __originalMethod, object[] __args)
     {
         if (!NativeUi.Enabled) return true;

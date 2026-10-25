@@ -10,7 +10,7 @@ namespace Segodot.Bridge
         internal const string SupportedVersion = "1.0.9669.24910";
         internal const string SupportedHash = "50a932e6f9f097452f2cdbc6bb5d22eb03263d469daf814553800cb42e855cd7";
         internal static readonly string[] Commands = { "get_native_ui", "native_action", "get_render_manifest", "get_live_reports", "get_audio_events", "get_ui_events", "get_runtime_info", "get_world_summary", "get_snapshot", "get_hex_details",
-            "get_ui_frame", "get_map_tiles", "get_map_counters", "get_systems", "get_operation", "load_save", "get_cinematic_frame",
+            "get_native_history", "get_ui_frame", "get_map_tiles", "get_map_counters", "get_systems", "get_operation", "load_save", "get_cinematic_frame",
             "ui_input", "open_system", "select_unit", "move_unit", "get_dialog", "dialog_action", "resize_canvas", "set_audio" };
         private static long sequence;
 
@@ -72,8 +72,15 @@ namespace Segodot.Bridge
                             ? HashArray(BitmapStore.simpleByteCacheObj[terrain.PreHexTextureID].cacheBig) : ""));
                 }
                 return Obj("backend", LibraryRuntime.Enabled ? "mono-library" : "proton",
+                    "order_type",game.EditObj.OrderType,"order_unit",game.EditObj.OrderUnit,"order_card_slot",game.EditObj.DoCardSlot,"group_move_count",game.EditObj.tempGroupMoveCounter,
+                    "counter_invalidations",CounterSprites.Invalidations,"counter_last_invalidation",CounterSprites.LastInvalidation,
+                    "table_queries",NativeTableLookup.Queries,"table_parsed_cells",NativeTableLookup.ParsedCells,
+                    "counter_body_changes",CounterSprites.BodyChanges,"counter_style_changes",CounterSprites.StyleChanges,"counter_view_changes",CounterSprites.LastViewChanges,
+                    "controller_timings", NativeProfile.Query(), "deferred_collections", DeferredCollections.Requests, "idle_collections", DeferredCollections.Collections, "counter_builds", CounterSprites.Built, "counter_reuses", CounterSprites.Reused, "save_dir", game.AppPath_SAVEGAMES,
                     "dlc_oceans", game.CheckDLCpresent(2), "dlc_republica", game.CheckDLCpresent(3),
                     "vidcom_groups", game.CustomBitmapObj.seNewGfxVidcomCounter + 1,
+                    "vidcom_enabled", game.HandyFunctionsObj.useNewGfxVidcom(),
+                    "document_cache_hits", NativeDocuments.Hits, "documents_parsed", NativeDocuments.Parsed,
                     "fonts", fonts, "font_families", Array.ConvertAll(game.FontCol.Families, f => f.Name),
                     "whitehex_hash", HashArray(BitmapStore.simpleByteCacheObj[game.WHITEHEX]?.singleCacheBig), "texture_rule", game.Data.RuleVar[998], "terrain_graphics", graphics, "skip_detail", game.EditObj.skipGfxDetail, "empire_style", game.EmpireStyle, "dpi", new[] { DrawMod.DPIx, DrawMod.DPIy });
             }
@@ -162,7 +169,7 @@ namespace Segodot.Bridge
                     regimes.Add(Obj("index", owner, "name", known.Name, "color", new[] { known.Red, known.Green, known.Blue }));
                 }
             int player = game.Data.Turn;
-            return Obj("type", "snapshot", "protocol", 1, "source", "live", "snapshot_id", ++sequence,
+            return NativeWorldDelta.Remember(Obj("type", "snapshot", "protocol", 1, "source", "live", "snapshot_id", ++sequence,
                 "game_version", typeof(GameClass).Assembly.GetName().Version.ToString(),
                 "round", game.Data.Round, "player_regime", player, "read_only", !Workspace.AllowWrite,
                 "context", Workspace.Context(game), "graphics_revision", Workspace.GraphicsRevision,
@@ -171,7 +178,7 @@ namespace Segodot.Bridge
                 "map", Obj("index", mapIndex, "name", map.Name, "width", map.HexObj.GetLength(0),
                     "height", map.HexObj.GetLength(1), "wrap_x", map.MapLoop, "coordinates", "odd-q"),
                 "terrains", terrains, "regimes", regimes,
-                "hexes", hexes, "units", Units(game, mapIndex, -1, -1), "contacts", Contacts(game, mapIndex));
+                "hexes", hexes, "units", Units(game, mapIndex, -1, -1), "contacts", Contacts(game, mapIndex)));
         }
 
         private static object Hex(GameClass game, HexClass hex, int x, int y, int mapIndex)
@@ -191,9 +198,10 @@ namespace Segodot.Bridge
             }
             if (visible)
             {
+                MapDetails.Add(game, hex, x, y, mapIndex, result);
                 result["name"] = hex.Name ?? "";
-                result["roads"] = hex.RoadType;
-                result["rivers"] = hex.RiverType;
+                result["roads"] = hex.RoadType.Clone();
+                result["rivers"] = hex.RiverType.Clone();
                 int location = hex.Location;
                 if (location >= 0 && location <= game.Data.LocCounter && location < game.Data.LocObj.Length
                     && game.Data.LocObj[location] != null)
@@ -269,7 +277,9 @@ namespace Segodot.Bridge
                     if (type >= 0) symbol = game.Data.SFTypeObj[type].SymbolSpriteID;
                 }
                 string icon = symbol >= 0 ? BitmapStore.MakeBigString(BitmapStore.GetFileName(symbol)).Replace('\\', '/') : "";
-                units.Add(Obj("index", i, "name", unit.Name, "regime", unit.Regime, "x", unit.X, "y", unit.Y,
+                var hex=game.Data.MapObj[mapIndex].HexObj[unit.X,unit.Y];
+                int stackOrder=Array.IndexOf(hex.UnitList,i,0,Math.Max(0,hex.UnitCounter+1));
+                units.Add(Obj("stack_order",stackOrder,"index", i, "name", unit.Name, "regime", unit.Regime, "x", unit.X, "y", unit.Y,
                     "sprite_path", icon, "is_hq", unit.IsHQ, "move_ap_spent", unit.MoveAPSpent,
                     "ap", game.HandyFunctionsObj.GetLowestAp(i)));
             }

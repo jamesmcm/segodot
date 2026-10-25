@@ -8,6 +8,11 @@ signal pointer_blocked
 
 const Art = preload("res://scripts/native_art.gd")
 const NativeTheme = preload("res://scripts/native_theme.gd")
+const FrontendSettings = preload("res://scripts/frontend_settings.gd")
+var frontend_values: Dictionary = {}
+var ui_scale := 1.0
+
+const Uds = preload("res://scripts/native_uds.gd")
 
 var design := Vector2(1920, 1080)
 var writable := false
@@ -24,6 +29,59 @@ var native_cinematic := false
 var assets_ready := false
 var builds := 0
 var movement_cost := -1
+var terrain_info: PanelContainer
+var terrain_body: TextEdit
+var terrain_title: Label
+var terrain_anchor := Rect2()
+
+func _show_terrain(entry: Dictionary, anchor: Rect2) -> void:
+	if terrain_info == null:
+		terrain_info = PanelContainer.new()
+		canvas_root.add_child(terrain_info)
+		var style := StyleBoxFlat.new()
+		style.bg_color = Color("26291ff5")
+		style.border_color = Color("a59a74")
+		style.set_border_width_all(2)
+		style.set_content_margin_all(10)
+		terrain_info.add_theme_stylebox_override("panel",style)
+		var column := VBoxContainer.new()
+		terrain_info.add_child(column)
+		var heading := HBoxContainer.new()
+		column.add_child(heading)
+		terrain_title = Label.new()
+		terrain_title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		heading.add_child(terrain_title)
+		var close := Button.new()
+		close.text = "×"
+		close.tooltip_text = "Close terrain details"
+		close.pressed.connect(terrain_info.hide)
+		heading.add_child(close)
+		terrain_body = TextEdit.new()
+		terrain_body.editable = false
+		terrain_body.wrap_mode = TextEdit.LINE_WRAPPING_NONE
+		terrain_body.size_flags_vertical = Control.SIZE_EXPAND_FILL
+		terrain_body.add_theme_font_size_override("font_size",16)
+		terrain_body.add_theme_color_override("font_readonly_color",Color("e6dcc3"))
+		terrain_body.add_theme_stylebox_override("normal",StyleBoxEmpty.new())
+		column.add_child(terrain_body)
+	var art := Art.new()
+	art.configure([],assets)
+	terrain_body.add_theme_font_override("font",art._font({"font_family":"Latin Modern Mono"}))
+	art.free()
+	terrain_title.text = _clean_label(str(entry.get("label","Terrain modifiers")))
+	terrain_body.text = _tooltip(entry)
+	# Start with the terrain table. The original hex/zone preamble remains available
+	# immediately above it when scrolling, with all original information retained.
+	var landscape := terrain_body.text.find("Landscape:")
+	terrain_body.set_deferred("scroll_vertical",terrain_body.text.left(landscape).count("\n") if landscape >= 0 else 0)
+	terrain_anchor = anchor
+	terrain_info.show()
+	_layout_terrain()
+
+func _layout_terrain() -> void:
+	if terrain_info == null: return
+	terrain_info.size = Vector2(minf(1080,design.x-24),minf(360,maxf(140,terrain_anchor.position.y-24)))
+	terrain_info.position = Vector2(clampf(terrain_anchor.end.x-terrain_info.size.x,12,design.x-terrain_info.size.x-12),maxf(12,terrain_anchor.position.y-terrain_info.size.y-8))
 
 func set_path_cost(cost: int) -> void:
 	if movement_cost == cost: return
@@ -64,10 +122,11 @@ func _fit() -> void:
 	if canvas_root == null: return
 	var room := size
 	if room.x <= 0 or room.y <= 0 or design.x <= 0 or design.y <= 0: return
-	var factor := minf(1.0, minf(room.x / design.x, room.y / design.y))
+	var factor := minf(ui_scale, minf(room.x / design.x, room.y / design.y))
 	canvas_root.scale = Vector2(factor, factor)
 	canvas_root.position = (room - design * factor) / 2.0
 	canvas_root.size = design
+	_layout_terrain()
 
 func clear() -> void:
 	for node: Control in panel_nodes.values():
@@ -77,11 +136,13 @@ func clear() -> void:
 	panel_order.clear()
 	state_id = ""
 	screen = ""
+	if terrain_info != null: terrain_info.hide()
 
 func set_state(data: Dictionary, panels: Array) -> void:
 	state_id = str(data.get("state_id", ""))
 	writable = bool(data.get("writable", false))
 	screen = str(data.get("screen", ""))
+	if terrain_info != null and screen not in ["PlayScreenClass2","GameLoopScreenClass"]: terrain_info.hide()
 	var next_native := bool(data.get("native_cinematic", false))
 	if next_native != native_cinematic: panel_hashes.clear()
 	native_cinematic = next_native
@@ -121,6 +182,16 @@ func set_state(data: Dictionary, panels: Array) -> void:
 		if panel_nodes.has(key) and is_instance_valid(panel_nodes[key]):
 			canvas_root.move_child(panel_nodes[key], index)
 			index += 1
+	if terrain_info != null and terrain_info.visible:
+		if ordered.any(func(panel): return str(panel.get("name","")).begins_with("Tab")):
+			terrain_info.hide()
+		else:
+			for panel: Dictionary in ordered:
+				for entry: Dictionary in panel.get("controls",[]):
+					if not entry.get("terrain_details",false): continue
+					var r: Array = entry.rect
+					var anchor := Rect2(_panel_rect(panel).position+Vector2(r[0],r[1]),Vector2(r[2],r[3]))
+					if terrain_body.text != _tooltip(entry) or terrain_anchor != anchor or terrain_title.text != _clean_label(str(entry.get("label",""))): _show_terrain(entry,anchor)
 
 func _panel_rect(panel: Dictionary) -> Rect2:
 	var pos: Array = panel.get("position", [0, 0])
@@ -137,17 +208,10 @@ func _build_panel(panel: Dictionary) -> Control:
 	node.clip_contents = true
 	# A panel occupies map space; clicks on its background must not fall through to terrain.
 	var sidebar := str(panel.get("name", "")) in ["LeftSideBar", "RightSideBar"]
-	var fallback := not native_cinematic and screen in ["DynamicCinematicsScreenClass", "CinematicsScreenClass", "HistoryScreenClass2", "GameLoopScreenClass2"]
+	var fallback := not native_cinematic and screen in ["DynamicCinematicsScreenClass", "CinematicsScreenClass", "GameLoopScreenClass2"]
 	node.mouse_filter = Control.MOUSE_FILTER_IGNORE if sidebar else Control.MOUSE_FILTER_STOP
 	node.mouse_entered.connect(func(): pointer_blocked.emit())
-	# Source window frames have transparent glass areas. An opaque game-colored base keeps
-	# terrain from showing through text without changing the painted frame.
-	if str(panel.get("kind", "window")) == "window" and not sidebar and not fallback:
-		var base := ColorRect.new()
-		base.color = Color("17130f")
-		base.size = rect.size
-		base.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		node.add_child(base)
+	# Keep the original source alpha, including the transparent space above the bottom bar.
 	if not fallback:
 		var backdrop := Art.new()
 		backdrop.movement_cost = movement_cost
@@ -163,6 +227,13 @@ func _build_panel(panel: Dictionary) -> Control:
 	node.add_child(controls)
 	for entry: Dictionary in panel.get("controls", []):
 		_add_control(controls, entry)
+	if panel.get("frontend_settings",false):
+		var preferences := FrontendSettings.new()
+		preferences.position = Vector2(158,20)
+		preferences.size = Vector2(maxf(160,rect.size.x-180),maxf(100,rect.size.y-40))
+		preferences.action.connect(func(arguments): action.emit(arguments))
+		node.add_child(preferences)
+		preferences.configure(frontend_values)
 	if screen in ["DynamicCinematicsScreenClass", "CinematicsScreenClass"] and panel.get("kind", "") == "screen":
 		for entry: Dictionary in panel.get("controls", []):
 			if entry.get("id", "") != "screen:continue": continue
@@ -196,6 +267,13 @@ func _add_control(parent: Control, entry: Dictionary) -> void:
 	var id := str(entry.get("id", ""))
 	match kind:
 		"list": _list(parent, entry, rect, id)
+		"uds":
+			var document := Uds.new()
+			parent.add_child(document)
+			document.position = Vector2(float(rect[0]),float(rect[1]))
+			document.size = Vector2(float(rect[2]),float(rect[3]))
+			document.configure(entry,assets,id,state_id,writable)
+			document.action.connect(func(arguments): action.emit(arguments))
 		"matrix": _matrix(parent, entry, rect, id)
 		"slider": _slider(parent, entry, rect, id)
 		"checkbox": _checkbox(parent, entry, rect, id)
@@ -204,7 +282,10 @@ func _add_control(parent: Control, entry: Dictionary) -> void:
 			if not str(entry.get("description", "")).is_empty():
 				var hint := _holder(parent, rect, false)
 				hint.mouse_filter = Control.MOUSE_FILTER_PASS
-				hint.tooltip_text = _tooltip(entry)
+				if entry.get("terrain_details",false):
+					hint.set_meta("terrain_details",true)
+					hint.mouse_entered.connect(func(): _show_terrain(entry,Rect2(canvas_root.get_global_transform().affine_inverse()*hint.global_position,hint.size)))
+				else: hint.tooltip_text = _tooltip(entry)
 		"content":
 			var content := _holder(parent, rect, false)
 			_add_art(content, entry.get("art", entry.get("texts", [])))
@@ -219,6 +300,7 @@ func _button(parent: Control, entry: Dictionary, rect: Array, id: String) -> voi
 	var node := _holder(parent, rect, true)
 	if not commands.is_empty(): _add_art(node, commands)
 	var button := Button.new()
+	button.set_meta("native_target",id)
 	button.position = Vector2.ZERO
 	button.size = node.size
 	button.flat = true
@@ -275,8 +357,23 @@ func _list(parent: Control, entry: Dictionary, rect: Array, id: String) -> void:
 		click.size = node.size
 		click.mouse_filter = Control.MOUSE_FILTER_STOP
 		click.gui_input.connect(func(event: InputEvent):
-			if not event is InputEventMouseButton or not event.pressed or event.button_index != MOUSE_BUTTON_LEFT: return
-			if not writable: return
+			if not event is InputEventMouseButton or not event.pressed or not writable: return
+			if event.button_index in [MOUSE_BUTTON_WHEEL_UP,MOUSE_BUTTON_WHEEL_DOWN]:
+				action.emit({"kind":"scroll","target":id,"delta":-1 if event.button_index==MOUSE_BUTTON_WHEEL_UP else 1,"state_id":state_id})
+				click.accept_event()
+				return
+			if event.button_index!=MOUSE_BUTTON_LEFT: return
+			var rows_visible := int(entry.get("visible_rows",1))
+			if row_count-1>rows_visible and event.position.x>=node.size.x-20:
+				var top := roundi(maxf(1,event.position.y-header*item_size)/((rows_visible+1)*item_size)*(row_count-1)-rows_visible/2.0)
+				action.emit({"kind":"scroll","target":id,"top_item":top,"state_id":state_id})
+				return
+			if header>0 and event.position.y<item_size:
+				action.emit({"kind":"scroll","target":id,"delta":-1,"state_id":state_id})
+				return
+			if header>0 and event.position.y>=(rows_visible+2)*item_size:
+				action.emit({"kind":"scroll","target":id,"delta":1,"state_id":state_id})
+				return
 			var row := top_item + int(floor(event.position.y / item_size)) - header
 			if row >= 0 and row < row_count:
 				action.emit({"kind": "select", "target": id, "row": row, "state_id": state_id}))
@@ -384,6 +481,6 @@ func _clean_label(value: String) -> String:
 	return value.replace("<FIXEDSYS>", "").replace("\r\n", " ").replace("\r", " ").replace("\n", " ").strip_edges()
 
 func _tooltip(entry: Dictionary) -> String:
-	var text := _clean_label(str(entry.get("description", "")))
-	if text.is_empty(): text = _clean_label(str(entry.get("label", "")))
+	var text := str(entry.get("description", "")).replace("<FIXEDSYS>","").replace("\r\n","\n").replace("\r","\n").strip_edges()
+	if text.is_empty(): text = str(entry.get("label", "")).replace("<FIXEDSYS>","").replace("\r\n","\n").replace("\r","\n").strip_edges()
 	return text

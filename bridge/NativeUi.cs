@@ -21,6 +21,7 @@ namespace Segodot.Bridge
         [ThreadStatic] internal static bool LayoutOnly;
         [ThreadStatic] internal static bool ComposeArt;
         [ThreadStatic] internal static bool CaptureScene;
+        [ThreadStatic] internal static bool RawArtwork;
         internal static long LayoutPasses;
         private static ScreenClass preparedScreen;
         private static long preparedRevision = -1;
@@ -29,9 +30,19 @@ namespace Segodot.Bridge
         internal static long SkippedCompositions, MapPaintsSkipped, HexRastersSkipped, GraphicsDrawsSkipped;
         private sealed class Texts
         {
-            internal readonly List<object> Values = new List<object>();
+            internal readonly Commands Values = new Commands();
+            internal object Packed, UniquePacked;
+            internal long PackedRevision = -1, UniqueRevision = -1;
             internal int Limit = 4000;
             internal bool Unsupported;
+        }
+        private sealed class Commands : List<object>
+        {
+            internal long Revision;
+            public new void Add(object value) { base.Add(value); Revision++; }
+            public new void Clear() { base.Clear(); Revision++; }
+            public new void Insert(int index,object value) { base.Insert(index,value); Revision++; }
+            public new void RemoveAt(int index) { base.RemoveAt(index); Revision++; }
         }
         private sealed class GraphicOwner { internal Bitmap Bitmap; }
         private sealed class SourceAsset { internal string Path; }
@@ -64,6 +75,17 @@ namespace Segodot.Bridge
             if (!fields.TryGetValue(key, out field)) { field = AccessTools.Field(instance.GetType(), name); fields[key] = field; }
             return field == null ? null : field.GetValue(instance);
         }
+        internal static void SetField(object instance, string name, object value)
+        { var field = AccessTools.Field(instance.GetType(), name); if (field != null) field.SetValue(instance, value); }
+        internal static object DrawingCommands(Bitmap bitmap) { return TextForUnique(bitmap); }
+        internal static string ExportImage(Bitmap bitmap) { return DynamicImage(bitmap); }
+        internal static void ComposedPortrait(Bitmap bitmap)
+        {
+            if (!Enabled || !CaptureAssets || RawArtwork || bitmap == null) return;
+            string path = DynamicImage(bitmap);
+            if (path == null) return;
+            assets.Remove(bitmap); assets.Add(bitmap, new SourceAsset { Path = path });
+        }
         private static int Number(object instance, string name, int fallback = 0)
         { var value = Field(instance, name); return value == null ? fallback : Convert.ToInt32(value); }
         private static string StringField(object instance, params string[] names)
@@ -74,7 +96,7 @@ namespace Segodot.Bridge
         internal static void TrackGraphics(Image image, Graphics result)
         {
             var bitmap = image as Bitmap;
-            if (!Enabled || !CaptureAssets || bitmap == null || result == null) return;
+            if (!Enabled || !CaptureAssets || RawArtwork || bitmap == null || result == null) return;
             graphics.Remove(result); graphics.Add(result, new GraphicOwner { Bitmap = bitmap });
         }
         internal static void TrackAsset(Bitmap bitmap, string path)
@@ -125,6 +147,7 @@ namespace Segodot.Bridge
         }
         internal static void ComposedRegion(Graphics graphic, int x, int y, int size)
         {
+            if (RawArtwork) return;
             GraphicOwner owner;
             if (!graphics.TryGetValue(graphic, out owner)) return;
             var region = Rectangle.Intersect(new Rectangle(x, y, size, size), new Rectangle(0, 0, owner.Bitmap.Width, owner.Bitmap.Height));
@@ -179,6 +202,8 @@ namespace Segodot.Bridge
             Graphics g = direct; string value = null; int x = 0, y = 0; float fontSize = 14;
             string fontFamily = ""; bool bold = false, italic = false; Color color = Color.FromArgb(255, 229, 220, 200);
             Font fontFace = null;
+            RectangleF layout = RectangleF.Empty;
+            StringFormat format = null;
             var parameters = method.GetParameters();
             for (int i = 0; i < args.Length; i++)
             {
@@ -190,6 +215,9 @@ namespace Segodot.Bridge
                 if (args[i] is Color) color = (Color)args[i];
                 if (args[i] is SolidBrush) color = ((SolidBrush)args[i]).Color;
                 if (value == null && args[i] is string) value = (string)args[i];
+                if (direct != null && args[i] is RectangleF) { layout = (RectangleF)args[i]; x = (int)Math.Round(layout.X); y = (int)Math.Round(layout.Y); }
+                if (direct != null && args[i] is PointF) { var point = (PointF)args[i]; x = (int)Math.Round(point.X); y = (int)Math.Round(point.Y); }
+                if (args[i] is StringFormat) format = (StringFormat)args[i];
                 string name = parameters[i].Name.ToLowerInvariant();
                 if (name == "x" || name == "tx") x = Convert.ToInt32(args[i]);
                 if (name == "y" || name == "ty") y = Convert.ToInt32(args[i]);
@@ -205,14 +233,21 @@ namespace Segodot.Bridge
                     // glyphs are still visible on Windows. Native text would disappear.
                     if (color.A == 0) color = Color.FromArgb(255, 24, 22, 18);
                     float measured = 0;
-                    if (g != null && fontFace != null)
+                    if (g != null && fontFace != null && method.Name.Contains("Center"))
                         try { measured = g.MeasureString(value, fontFace).Width; }
                         catch { }
-                    list.Add(GameAdapter.Obj("text", value, "x", x, "y", y,
+                    var command = GameAdapter.Obj("text", value, "x", x, "y", y,
                         "width", measured,
                         "font_size", fontSize, "font_px", fontFace == null ? fontSize * 96f / 72f : fontFace.SizeInPoints * 96f / 72f,
                         "font_family", fontFamily, "bold", bold, "italic", italic,
-                        "color", new[] { color.R / 255f, color.G / 255f, color.B / 255f, color.A / 255f }, "centered", method.Name.Contains("Center")));
+                        "color", new[] { color.R / 255f, color.G / 255f, color.B / 255f, color.A / 255f }, "centered", method.Name.Contains("Center"));
+                    if (layout.Width > 0)
+                    {
+                        command["layout_width"] = layout.Width; command["layout_height"] = layout.Height;
+                        command["text_alignment"] = format == null ? 0 : (int)format.Alignment;
+                        command["vertical_alignment"] = format == null ? 0 : (int)format.LineAlignment;
+                    }
+                    list.Add(command);
                 }
             }
             return false;
@@ -250,7 +285,44 @@ namespace Segodot.Bridge
         private static object TextFor(Bitmap bitmap)
         {
             Texts values;
-            return bitmap != null && text.TryGetValue(bitmap, out values) ? (object)values.Values.ToArray() : new object[0];
+            if (bitmap == null || !text.TryGetValue(bitmap, out values)) return new object[0];
+            if (values.PackedRevision != values.Values.Revision)
+            { values.Packed = PackRectangles(values.Values); values.PackedRevision = values.Values.Revision; }
+            return values.Packed;
+        }
+        // Keep every original overlay primitive, colour and paint order. The strategic
+        // map can contain thousands; repeated JSON property names dominated its response.
+        private static object PackRectangles(List<object> values)
+        {
+            // UDS sliders split their individual drawing commands into hit regions.
+            // Batch only overview artwork, whose commands are consumed as one canvas.
+            if (!values.Exists(value => ((Dictionary<string,object>)value).ContainsKey("native_map"))) return values.ToArray();
+            var output = new List<object>();
+            List<object> batch = null;
+            List<object> palette = null;
+            Dictionary<int,int> colors = null;
+            foreach (Dictionary<string, object> item in values)
+            {
+                object shape, fill;
+                if (item.TryGetValue("shape", out shape) && ((string)shape == "rect" || (string)shape == "line")
+                    && item.TryGetValue("fill", out fill) && item.Count == 8)
+                {
+                    if (batch == null)
+                    {
+                        batch = new List<object>(); palette = new List<object>(); colors = new Dictionary<int,int>();
+                        output.Add(GameAdapter.Obj("primitives", batch, "palette", palette));
+                    }
+                    var rgba = (float[])item["color"];
+                    int key = 0;
+                    for (int i=0;i<4;i++) key = (key << 8) | (int)Math.Round(rgba[i]*255);
+                    int color;
+                    if (!colors.TryGetValue(key,out color)) { color=palette.Count;colors[key]=color;palette.Add(rgba); }
+                    batch.Add(new object[] { (string)shape == "line" ? 2 : (bool)fill ? 0 : 1,
+                        item["x"], item["y"], item["width"], item["height"], item["line_width"], color });
+                }
+                else { batch = null; output.Add(item); }
+            }
+            return output.ToArray();
         }
         // Some modal windows are repainted in place without clearing their command list, so the
         // same image is appended after the text and paints over it. Exact duplicates are removed,
@@ -259,6 +331,7 @@ namespace Segodot.Bridge
         {
             Texts values;
             if (bitmap == null || !text.TryGetValue(bitmap, out values)) return new object[0];
+            if (values.UniqueRevision == values.Values.Revision) return values.UniquePacked;
             var seen = new HashSet<string>();
             var output = new List<object>();
             foreach (Dictionary<string, object> item in values.Values)
@@ -266,7 +339,8 @@ namespace Segodot.Bridge
                 string key = Transport.Json().Serialize(item);
                 if (seen.Add(key)) output.Add(item);
             }
-            return output.ToArray();
+            values.UniquePacked = PackRectangles(output); values.UniqueRevision = values.Values.Revision;
+            return values.UniquePacked;
         }
         internal static void CopyText(Bitmap source, Bitmap target, RectangleF from, RectangleF to)
         {
@@ -288,7 +362,7 @@ namespace Segodot.Bridge
             // temporary with no captured commands needs its pixels cached; rasterizing a
             // composed bitmap here would save the suppressed (blank) GDI surface.
             bool hasCommands = text.TryGetValue(source, out values) && values.Values.Count > 0;
-            if (!hasCommands && source.Width >= 12 && source.Height >= 12 && source.Width <= 200 && source.Height <= 260)
+            if (!hasCommands && source.Width >= 12 && source.Height >= 12 && source.Width <= 200 && source.Height <= 280)
             {
                 string generated = DynamicImage(source);
                 if (generated != null)
@@ -511,7 +585,7 @@ namespace Segodot.Bridge
         {
             CleanCache();
             bool busy = GameAdapter.PresentationBusy(game) || form.Buisy || NativeDialogs.HasActive;
-            if (!busy && form.Screeny != null)
+            if ((!busy || NativeHistory.Active(form)) && form.Screeny != null)
             {
                 // A few cinematic controllers construct their text/link hit regions inside
                 // Paint rather than their constructor. Run that layout logic with every draw
@@ -566,6 +640,7 @@ namespace Segodot.Bridge
                         string label = StringField(part, "buttext", "buttontext", "tstring", "text", "txt", "Text", "title", "HeaderString", "Header", "header");
                         if (label.Length == 0) label = part.Descript ?? "";
                         bool inactive = Field(part, "inactive") is bool && (bool)Field(part, "inactive");
+                        inactive = inactive || (busy && !(window is HistoryWindowClass2) && !(window is HistoryOrderWindowClass));
                         var entry = GameAdapter.Obj("id", id, "type", "button", "label", label,
                             "description", part.Descript ?? "", "enabled", !inactive,
                             "source", part.GetType().Name, "art", TextFor(part.OwnBitmap), "rect", new[] { sx[p], sy[p], sw[p], sh[p] });
@@ -595,6 +670,10 @@ namespace Segodot.Bridge
                                 rows.Add(GameAdapter.Obj("row", row, "value", data.ListData[row], "text", data.ListName[row] ?? "",
                                     "detail", data.ListValue[row] ?? ""));
                             entry["rows"] = rows; entry["selected"] = Number(list, "ListSelect", -1);
+                        }
+                        else if (part is UDSPartClass)
+                        {
+                            NativeUds.Describe((UDSPartClass)part, entry);
                         }
                         else if (part.GetType().Name.Contains("Slider"))
                         {
@@ -629,11 +708,12 @@ namespace Segodot.Bridge
                                 || part is ButtonPartClass;
                             entry["art"] = TextFor(part.OwnBitmap);
                             entry["type"] = clickable ? "button" : "content";
-                            if (!clickable) entry["texts"] = entry["art"];
+                            // Content consumes art directly, as buttons and other widgets do.
+                            // Aliasing the same array as texts doubled the strategic-map payload.
                         }
                         nextTargets[id] = target;
                         if (entryIds.Add(id)) entries.Add(entry);
-                        for (int hit = 0; part.MouseRect != null && hit <= part.MouseCounter && hit < part.MouseRect.Length; hit++)
+                        for (int hit = 0; !(part is UDSPartClass) && part.MouseRect != null && hit <= part.MouseCounter && hit < part.MouseRect.Length; hit++)
                         {
                             var rect = part.MouseRect[hit];
                             string title = part.MouseTitle != null ? part.MouseTitle[hit] ?? "" : "";
@@ -660,6 +740,7 @@ namespace Segodot.Bridge
                         bool interactive = code > 0 || code == -2 || window.GetType().Name.Contains("SideBar");
                         if (entryIds.Add(id))
                             entries.Add(GameAdapter.Obj("id", id, "type", interactive ? "button" : "hint", "label", label, "description", window.MouseText[p] ?? "",
+                                "terrain_details", window is UdsOrderWindowClass && (window.MouseText[p] ?? "").Contains("MX-ENTR"),
                                 "enabled", interactive, "source", "hit_region", "mouse_data", code, "rect", new[] { rect.X, rect.Y, rect.Width, rect.Height }));
                     }
                     panels.Add(GameAdapter.Obj("name", window.GetType().Name, "controls", entries, "texts", TextForUnique(window.OwnBitmap),
@@ -667,7 +748,7 @@ namespace Segodot.Bridge
                         "position", new[] { wx[w], wy[w] }, "order", w,
                         // The window bitmap has no clickable regions of its own; every hit test is
                         // described by SubPart/MouseRect entries above.
-                        "kind", "window"));
+                        "kind", "window", "frontend_settings", window is TabPrefsWindowClass2 && PreferencesTab.IsOpen((TabPrefsWindowClass2)window)));
                 }
                 // Cinematic and inter-turn screens can own clickable regions directly.
                 var screen = form.Screeny;
@@ -706,7 +787,9 @@ namespace Segodot.Bridge
                         "position", new[] { 0, 0 }, "order", -1, "kind", "screen"));
                 string serialized = Transport.Json().Serialize(panels);
                 string key = Workspace.Context(game) + ":" + Workspace.Revision + ":" + RuntimeHelpers.GetHashCode(screen) + ":" + serialized;
-                using (var sha = SHA256.Create()) key = Convert.ToBase64String(sha.ComputeHash(Encoding.UTF8.GetBytes(key)));
+                // Only compare the current description with the previous one. The public
+                // state token remains a random GUID; hashing these already-retained bytes
+                // added CPU/allocations without changing the stale-control check.
                 if (key != signature) { signature = key; stateId = Guid.NewGuid().ToString("N"); }
                 targets = nextTargets; lastPanels = panels;
                 int player = game.Data.Turn;
@@ -719,9 +802,12 @@ namespace Segodot.Bridge
                         "logistics", GameAdapter.LogisticsMode(game), "logistics_range", edit.ShowLISRange));
             }
             return GameAdapter.Obj("native", Enabled, "state_id", stateId, "context", Workspace.Context(game),
+                "quit_requested", LibraryRuntime.QuitRequested,
                 "ui_session", uiSession, "ui_serial", ++uiSerial,
+                "cinematic_page", form.Screeny is DynamicCinematicsScreenClass ? GameAdapter.Obj("page",Field(form.Screeny,"pagenr"),"timer_active",Field(form.Screeny,"timerActive"),"timer_ms",Field(form.Screeny,"timerMs")) : null,
                 "native_cinematic", Enabled && NativeSceneReady(form.Screeny),
-                "graphics_revision", Workspace.GraphicsRevision, "busy", busy, "writable", Workspace.AllowWrite && !busy,
+                "graphics_revision", Workspace.GraphicsRevision, "busy", busy, "writable", Workspace.AllowWrite && (!busy || NativeHistory.Active(form)),
+                "native_history", NativeHistory.Active(form),
                 "ready", GameAdapter.Ready(game, form), "screen", form.Screeny == null ? "" : form.Screeny.GetType().Name,
                 "canvas", new[] { game.ScreenWidth, game.ScreenHeight },
                 "music", game.EditObj.IntroSoundOn, "audio", Workspace.AudioState(game),
@@ -753,7 +839,7 @@ namespace Segodot.Bridge
                     throw new BridgeError("stale_ui", "The screen changed; refresh before acting.");
                 if (kind == "hex")
                 {
-                    if (!GameAdapter.Ready(game, form)) throw new BridgeError("not_ready", "Return to the map before targeting a hex.");
+                    if (!GameAdapter.Ready(game, form) && !NativeHistory.Active(form)) throw new BridgeError("not_ready", "Return to the map before targeting a hex.");
                     int x = GameAdapter.Argument(request, "x", -1), y = GameAdapter.Argument(request, "y", -1);
                     var map = game.Data.MapObj[game.EditObj.MapSelected];
                     if (x < 0 || y < 0 || x > map.MapWidth || y > map.MapHeight) throw new BridgeError("invalid_argument", "Hex is outside the map.");
@@ -770,12 +856,40 @@ namespace Segodot.Bridge
             // absent from the freshly rebuilt target map and still fails with stale_ui.
             if (Workspace.Text(request, "state_id") != stateId)
             {
-                if (kind != "click" && kind != "select" && kind != "cell" && kind != "value")
+                bool sameDocument = kind == "uds" && target.Part is UDSPartClass
+                    && Workspace.Text(request, "control_token") == RuntimeHelpers.GetHashCode(target.Part).ToString("x");
+                if (!sameDocument && kind != "click" && kind != "select" && kind != "cell" && kind != "value" && kind != "scroll")
                     throw new BridgeError("stale_ui", "The screen changed; refresh before acting.");
             }
             if (target.Part != null && !ReferenceEquals(target.Window.SubPartList[target.Slot], target.Part))
                 throw new BridgeError("stale_ui", "This control was replaced; refresh before acting.");
+            if (LibraryRuntime.Enabled && kind == "click" && target.Window is WelcomeWindowClass2 && target.Slot >= 0)
+            {
+                // The original button calls VB EndApp after disposing the game. Let the
+                // windowless host finish this response and stop its owned session cleanly.
+                var options = Array(target.Window, "opti");
+                int partId = Array(target.Window, "SubPartID")[target.Slot];
+                for (int option = 1; option <= game.ModCounter && option < options.Length; option++)
+                    if (options[option] == partId && game.ModButType[option] == 5)
+                    { LibraryRuntime.QuitRequested = true; return; }
+            }
             int xPoint = target.X + Math.Max(1, target.Width / 2), yPoint = target.Y + Math.Max(1, target.Height / 2);
+            if (kind == "scroll")
+            {
+                if(target.List==null) throw new BridgeError("invalid_argument","This control is not a list.");
+                int top=GameAdapter.Argument(request,"top_item",target.List.TopItem+GameAdapter.Argument(request,"delta",0));
+                var data=(ListClass)Field(target.List,"ListObj");
+                target.List.TopItem=Math.Max(0,Math.Min(top,Math.Max(0,data.ListCount-Number(target.List,"ListSize",1))));
+                ResetText(target.List);target.List.Paint();
+                return;
+            }
+            if (kind == "uds")
+            {
+                var document = target.Part as UDSPartClass;
+                if (document == null) throw new BridgeError("invalid_argument", "Not an interactive document.");
+                NativeUds.Apply(game, form, document, target.X, target.Y, request);
+                return;
+            }
             if (kind == "click" && (request.ContainsKey("offset_x") || request.ContainsKey("offset_y")))
             {
                 int x = GameAdapter.Argument(request, "offset_x", -1), y = GameAdapter.Argument(request, "offset_y", -1);
@@ -803,8 +917,9 @@ namespace Segodot.Bridge
                 if (target.Part == null || !target.Part.GetType().Name.Contains("Slider")) throw new BridgeError("invalid_argument", "This control is not a slider.");
                 int value = GameAdapter.Argument(request, "value", -1), minimum = Number(target.Part, "minval"), maximum = Number(target.Part, "maxval", 100);
                 if (value < minimum || value > maximum) throw new BridgeError("invalid_argument", "Slider value is outside its range.");
-                Workspace.NativeDrag(game, form, target.X + 41, target.Y + 29,
-                    target.X + 40 + (int)Math.Ceiling((double)(target.Width - 91) * value / Math.Max(1, maximum)), target.Y + 29);
+                int sliderX=target.X+40+(int)Math.Ceiling((double)(target.Width-91)*value/Math.Max(1,maximum));
+                if(target.Part is NumberSliderSubPartClass2) Workspace.Click(form,sliderX,target.Y+29,1);
+                else Workspace.NativeDrag(game,form,target.X+41,target.Y+29,sliderX,target.Y+29);
                 return;
             }
             if (kind == "select")
@@ -827,6 +942,11 @@ namespace Segodot.Bridge
         internal static bool PresentationAction(Dictionary<string, object> request)
         {
             string kind = Workspace.Text(request, "kind");
+            if(kind=="scroll")
+            {
+                Target listTarget;
+                return request.ContainsKey("target") && targets.TryGetValue(Convert.ToString(request["target"]),out listTarget) && listTarget.List!=null;
+            }
             if (kind != "click" && kind != "select") return false;
             Target target;
             if (!request.ContainsKey("target") || !targets.TryGetValue(Convert.ToString(request["target"]), out target) || target.Window == null) return false;
@@ -838,7 +958,16 @@ namespace Segodot.Bridge
             if (window == "TabManagementWindowClass2" && target.List != null) return true;
             string description = target.Part == null ? "" : target.Part.Descript ?? "";
             return window == "RightSideBar" && description.StartsWith("Show ", StringComparison.Ordinal)
-                && (description.Contains("Logistical Points") || description.Contains("Bottlenecks"));
+                && (description.Contains("Logistical Points") || description.Contains("Bottlenecks") || description.Contains("Units Operational Logistics"));
+        }
+        internal static bool HistoryAction(Dictionary<string, object> request)
+        {
+            string kind = Workspace.Text(request,"kind");
+            if (kind == "hex") return true;
+            if (kind == "key") return GameAdapter.Argument(request,"key",-1)==80 || GameAdapter.Argument(request,"key",-1)==27;
+            Target target;
+            return (kind == "click" || kind == "value") && request.ContainsKey("target") && targets.TryGetValue(Convert.ToString(request["target"]),out target)
+                && (target.Window is HistoryWindowClass2 || target.Window is HistoryOrderWindowClass);
         }
     }
 }

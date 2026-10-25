@@ -41,6 +41,8 @@ namespace Segodot.Bridge
             return field == null ? -1 : Convert.ToInt32(field.GetValue(window));
         }
 
+        internal static bool IsOpen(TabPrefsWindowClass2 window) { return CurrentCategory(window) == Slot(window.game); }
+
         private static int Slot(GameClass game)
         {
             int count = 5;
@@ -68,7 +70,7 @@ namespace Segodot.Bridge
                 var tab = new Rectangle(15, y, 120, 40);
                 __instance.AddMouse(ref tab, "SEGODOT frontend settings",
                     "Open SEGODOT native frontend options", 1000 + slot);
-                if (current != slot) return;
+                if (current != slot || NativeUi.Enabled) return;
 
                 DrawMod.DrawTextColouredMarc(ref graphics, "SEGODOT NATIVE FRONTEND", game.MarcFont2, 200, 35, Color.White);
                 DrawMod.DrawTextColouredMarc(ref graphics,

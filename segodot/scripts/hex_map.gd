@@ -23,6 +23,8 @@ var corners := PackedVector2Array()
 var font: Font
 var tiles: Dictionary = {}
 var graphics_revision := ""
+var coordinate_groups: Dictionary = {}
+var accepted_configuration: Dictionary = {}
 var move_mode := false
 var gameplay_input := false
 var wasd_panning := false
@@ -37,6 +39,12 @@ var path_groups: Array = []
 var path_cost := -1
 var movement_id := ""
 var movement_cells: Dictionary = {}
+var counter_lod_small := true
+var history_active := false
+var history_attack_type := -1
+var history_attack_directions: Array = []
+var history_tokens: Array = []
+var history_focus := INVALID
 var hover_coord := INVALID
 var political := false
 var city_labels := false
@@ -94,37 +102,41 @@ func set_layers(value: Dictionary) -> void:
 
 func set_world(value: RefCounted) -> void:
 	if world == value: return
-	var first: bool = world == null or world.data.map != value.data.map or str(world.data.get("context", "")).get_slice(":", 0) != str(value.data.get("context", "")).get_slice(":", 0)
+	var first: bool = world == null or world.data.map != value.data.map or world.data.player_regime != value.data.player_regime or str(world.data.get("context", "")).get_slice(":", 0) != str(value.data.get("context", "")).get_slice(":", 0)
+	var changes: Dictionary = {} if first else value.changes_from(world)
+	var terrain_changed: bool = first or bool(changes.terrain)
+	var index_changed: bool = first or bool(changes.index)
 	world = value
 	wrap = bool(world.data.map.get("wrap_x", false))
 	map_period = float(world.width) * COLUMN_STEP if wrap else 0.0
-	logistics_max = 1
-	for h: Dictionary in world.hexes.values():
-		logistics_max = maxi(logistics_max, int(h.get("logistics", 0)))
-	label_locations.clear()
-	nation_centers.clear()
-	var counts: Dictionary = {}
-	for coord: Vector2i in world.hexes:
-		var hex: Dictionary = world.hexes[coord]
-		if hex.visibility == "unknown": continue
-		if hex.has("location"): label_locations.append({"coord": coord, "name": str(hex.location), "city": bool(hex.get("is_city", false))})
-		var owner := int(hex.regime)
-		if owner >= 0:
-			nation_centers[owner] = nation_centers.get(owner, Vector2.ZERO) + center_of(coord)
-			counts[owner] = int(counts.get(owner, 0)) + 1
-	for owner: int in nation_centers: nation_centers[owner] /= counts[owner]
-	label_locations.sort_custom(func(a, b): return int(a.city) > int(b.city))
-	var best: Dictionary = {}
-	var snapped: Dictionary = {}
-	for coord: Vector2i in world.hexes:
-		var hex: Dictionary = world.hexes[coord]
-		var owner := int(hex.regime)
-		if hex.visibility == "unknown" or not nation_centers.has(owner): continue
-		var distance: float = center_of(coord).distance_squared_to(nation_centers[owner])
-		if distance < float(best.get(owner, INF)):
-			best[owner] = distance
-			snapped[owner] = center_of(coord)
-	nation_centers = snapped
+	if index_changed:
+		logistics_max = 1
+		for h: Dictionary in world.hexes.values():
+			logistics_max = maxi(logistics_max, int(h.get("logistics", 0)))
+		label_locations.clear()
+		nation_centers.clear()
+		var counts: Dictionary = {}
+		for coord: Vector2i in world.hexes:
+			var hex: Dictionary = world.hexes[coord]
+			if hex.visibility == "unknown": continue
+			if hex.has("location"): label_locations.append({"coord": coord, "name": str(hex.location), "city": bool(hex.get("is_city", false))})
+			var owner := int(hex.regime)
+			if owner >= 0:
+				nation_centers[owner] = nation_centers.get(owner, Vector2.ZERO) + center_of(coord)
+				counts[owner] = int(counts.get(owner, 0)) + 1
+		for owner: int in nation_centers: nation_centers[owner] /= counts[owner]
+		label_locations.sort_custom(func(a, b): return int(a.city) > int(b.city))
+		var best: Dictionary = {}
+		var snapped: Dictionary = {}
+		for coord: Vector2i in world.hexes:
+			var hex: Dictionary = world.hexes[coord]
+			var owner := int(hex.regime)
+			if hex.visibility == "unknown" or not nation_centers.has(owner): continue
+			var distance: float = center_of(coord).distance_squared_to(nation_centers[owner])
+			if distance < float(best.get(owner, INF)):
+				best[owner] = distance
+				snapped[owner] = center_of(coord)
+		nation_centers = snapped
 	var revision: String = str(value.data.get("graphics_revision", ""))
 	if revision != graphics_revision:
 		tiles.clear()
@@ -138,31 +150,60 @@ func set_world(value: RefCounted) -> void:
 	assets.configure_units(world)
 	selected_unit = int(value.data.get("selected_unit", -1))
 	if first: selected = INVALID
-	if terrain_renderer.active: terrain_renderer.set_world(world, _terrain_color)
+	if terrain_renderer.active and terrain_changed: terrain_renderer.set_world(world, _terrain_color)
 	if first:
 		frame_when_visible = true
 		_frame_if_possible()
-	_rebuild_overlays()
+	if first or overlay_root.get_child_count()==0: _rebuild_overlays()
+	else:
+		var dirty: Dictionary = {}
+		for coord: Vector2i in changes.coordinates:
+			dirty[Vector2i(coord.x/CHUNK_SIZE,coord.y/CHUNK_SIZE)] = true
+			for facing in range(6):
+				var adjacent := neighbor(coord,facing)
+				if wrap: adjacent.x = posmod(adjacent.x,world.width)
+				dirty[Vector2i(adjacent.x/CHUNK_SIZE,adjacent.y/CHUNK_SIZE)] = true
+		if terrain_changed: _rebuild_transitions(dirty)
+		var ranges: Dictionary = {}
+		if not overview:
+			for coord: Vector2i in changes.ranges: ranges[Vector2i(coord.x/CHUNK_SIZE,coord.y/CHUNK_SIZE)] = true
+		for chunk: Node2D in overlay_root.get_children():
+			var group: Vector2i = chunk.get_meta("group",Vector2i(-1,-1))
+			if chunk.get_meta("counters",false) or changes.regimes or dirty.has(group) or (chunk.get_meta("operational",false) and ranges.has(group)): chunk.queue_redraw()
 	_update_camera()
+
+func _redraw_counters() -> void:
+	for chunk: Node2D in overlay_root.get_children():
+		if chunk.get_meta("counters",false): chunk.queue_redraw()
+	marker_layer.queue_redraw()
 
 func accept_counters(data: Dictionary) -> String:
 	if world == null or data.get("context", "") != world.data.get("context", "") or data.get("graphics_revision", "") != world.data.get("graphics_revision", ""): return ""
 	var error: String = assets.accept_counters(data)
-	if error.is_empty(): _rebuild_overlays()
+	if error.is_empty(): _redraw_counters()
 	return error
 
 func set_asset_dir(directory: String) -> void:
 	if terrain_renderer == null or directory.is_empty(): return
 	terrain_renderer.asset_dir = directory
 	assets.resolver = terrain_renderer
+	font = preload("res://scripts/native_theme.gd").font_for(directory.get_base_dir().path_join("fonts"))
 
 func accept_manifest(data: Dictionary, directory: String) -> String:
 	if world == null or data.get("context", "") != world.data.get("context", ""):
 		return ""
+	var configuration := data.duplicate()
+	configuration.erase("context")
+	configuration.erase("graphics_revision")
+	configuration["asset_dir"] = directory
+	configuration["mod_dir"] = terrain_renderer.terrain_mod_dir
+	configuration["terrain_icons"] = terrain_renderer.terrain_icons
+	if terrain_renderer.active and configuration == accepted_configuration: return ""
 	var error: String = terrain_renderer.configure(data, directory)
 	if error.is_empty(): terrain_renderer.set_world(world, _terrain_color)
 	assets.configure(data, terrain_renderer)
 	assets.configure_units(world)
+	if error.is_empty(): accepted_configuration = configuration
 	_rebuild_overlays()
 	_update_camera()
 	return error
@@ -201,9 +242,11 @@ func frame_map() -> void:
 	var extent := Vector2((world.width - 1) * COLUMN_STEP + 2 * RADIUS, (world.height + 0.5) * HEX_HEIGHT)
 	var fit_x := (size.x - (6 if overview else 70)) / extent.x
 	var fit_y := (size.y - (6 if overview else 70)) / extent.y
+	var previous_zoom := zoom
 	zoom = clampf(maxf(fit_x, fit_y) if fill_map else minf(fit_x, fit_y), 0.025, 2.5)
 	pan = (size - extent * zoom) / 2 + Vector2(RADIUS, HEX_HEIGHT / 2) * zoom
-	if overview: _rebuild_overlays()
+	if overview and not is_equal_approx(previous_zoom,zoom):
+		for chunk: Node2D in overlay_root.get_children(): chunk.queue_redraw()
 	_update_camera()
 
 func _frame_if_possible() -> void:
@@ -212,9 +255,13 @@ func _frame_if_possible() -> void:
 
 func zoom_at(point: Vector2, factor: float) -> void:
 	var previous := zoom
-	zoom = clampf(zoom * factor, 0.025, 4.0)
+	var minimum := minimum_zoom()
+	zoom = clampf(zoom * factor, minimum, maxf(4.0,minimum))
 	pan = point - (point - pan) * zoom / previous
 	_update_camera()
+
+func minimum_zoom() -> float:
+	return maxf(0.025,size.x/map_period) if gameplay_input and wrap and map_period > 0 else 0.025
 
 func _gui_input(event: InputEvent) -> void:
 	if event is InputEventMouseButton:
@@ -380,23 +427,56 @@ func _rebuild_overlays() -> void:
 		var key := Vector2i(coord.x / CHUNK_SIZE, coord.y / CHUNK_SIZE)
 		if not groups.has(key): groups[key] = []
 		groups[key].append(coord)
+	coordinate_groups = groups
 	rendered_offsets = _offsets()
 	assets.build_transitions(self, groups, overlay_root, rendered_offsets)
-	for offset: float in rendered_offsets:
-		for key: Vector2i in groups:
-			for detail in [false, true]:
+	# Keep every map item at its parent's draw priority. Raising counters' z_index
+	# also raises them above sibling HUDs/dialogs elsewhere in the canvas tree.
+	for pass_index in range(5):
+		for offset: float in rendered_offsets:
+			for key: Vector2i in groups:
 				var chunk := Chunk.new()
 				chunk.map = self
-				chunk.detail = detail
+				chunk.operational = pass_index == 1
+				chunk.features = pass_index == 2
+				chunk.detail = pass_index == 3
+				chunk.counters = pass_index == 4
 				chunk.coordinates.assign(groups[key])
 				chunk.position = Vector2(offset, 0)
 				chunk.set_meta("bounds", chunk_bounds(key))
 				chunk.set_meta("offset", offset)
-				chunk.set_meta("detail", detail)
+				chunk.set_meta("detail", chunk.detail)
+				chunk.set_meta("counters", chunk.counters)
+				chunk.set_meta("operational", chunk.operational)
+				chunk.set_meta("terrain_body", pass_index == 0)
+				chunk.set_meta("group",key)
 				overlay_root.add_child(chunk)
-				if detail: detail_chunks.append(chunk)
+				if chunk.detail: detail_chunks.append(chunk)
+
+func _rebuild_transitions(dirty: Dictionary = {}) -> void:
+	for child: Node2D in overlay_root.get_children():
+		if child.get_meta("terrain_transition",false) and (dirty.is_empty() or dirty.has(child.get_meta("group",Vector2i(-1,-1)))):
+			overlay_root.remove_child(child)
+			child.queue_free()
+	var start := overlay_root.get_child_count()
+	var groups := coordinate_groups
+	if not dirty.is_empty():
+		groups = {}
+		for group: Vector2i in dirty:
+			if coordinate_groups.has(group): groups[group] = coordinate_groups[group]
+	assets.build_transitions(self,groups,overlay_root,rendered_offsets)
+	var added := overlay_root.get_children().slice(start)
+	for index in range(added.size()): overlay_root.move_child(added[index],index)
 
 func _update_camera() -> void:
+	var minimum := minimum_zoom()
+	if zoom < minimum:
+		pan = size/2.0 - (size/2.0-pan) * minimum / maxf(zoom,0.0001)
+		zoom = minimum
+	var next_small := zoom<=0.5
+	if next_small!=counter_lod_small:
+		counter_lod_small=next_small
+		for chunk: Node2D in overlay_root.get_children(): chunk.queue_redraw()
 	# Keep retained seam copies around the camera even after circling the planet.
 	if wrap and wrap_render and map_period > 0.0:
 		var center_x := (size.x / 2.0 - pan.x) / zoom
@@ -419,6 +499,7 @@ func _update_camera() -> void:
 		var local_view := Rect2(view.position - Vector2(offset, 0), view.size)
 		chunk.visible = chunk.get_meta("bounds", Rect2()).intersects(local_view)
 		if chunk.get_meta("detail", false): chunk.visible = chunk.visible and not overview and zoom > 0.45
+		if chunk.get_meta("operational", false): chunk.visible = chunk.visible and not overview
 	queue_redraw()
 	marker_layer.queue_redraw()
 
@@ -461,16 +542,27 @@ func set_movement_field(data: Variant) -> void:
 	if not data is Dictionary:
 		if movement_id.is_empty(): return
 		movement_id = ""
-		movement_cells.clear()
-		for child: Node2D in overlay_root.get_children(): child.queue_redraw()
+		var previous := movement_cells
+		movement_cells = {}
+		_redraw_movement(previous)
 		return
 	if str(data.get("id", "")) == movement_id: return
 	movement_id = str(data.get("id", ""))
-	movement_cells.clear()
+	var previous := movement_cells
+	movement_cells = {}
 	for cell: Array in data.get("cells", []):
 		if cell.size() >= 5:
 			movement_cells[Vector2i(int(cell[0]), int(cell[1]))] = [int(cell[2]), Vector2i(int(cell[3]), int(cell[4])), int(cell[5]) if cell.size() > 5 else 0]
-	for child: Node2D in overlay_root.get_children(): child.queue_redraw()
+	_redraw_movement(previous)
+
+func _redraw_movement(previous: Dictionary) -> void:
+	var dirty: Dictionary = {}
+	for coord: Vector2i in previous:
+		if not movement_cells.has(coord) or int(previous[coord][2]) != int(movement_cells[coord][2]): dirty[Vector2i(coord.x/CHUNK_SIZE,coord.y/CHUNK_SIZE)] = true
+	for coord: Vector2i in movement_cells:
+		if not previous.has(coord) or int(previous[coord][2]) != int(movement_cells[coord][2]): dirty[Vector2i(coord.x/CHUNK_SIZE,coord.y/CHUNK_SIZE)] = true
+	for child: Node2D in overlay_root.get_children():
+		if child.get_meta("terrain_body",false) and dirty.has(child.get_meta("group",Vector2i(-1,-1))): child.queue_redraw()
 
 func preview_movement(coord: Vector2i) -> bool:
 	if movement_id.is_empty(): return false
@@ -545,6 +637,24 @@ func _draw_path_line(points: Array, gold: Color) -> void:
 
 func _draw_markers() -> void:
 	if world == null or size.x < 16 or size.y < 16: return
+	if history_active:
+		for offset: float in _offsets():
+			for token: Dictionary in history_tokens:
+				var at := (center_of(token.coord)-Vector2(36,38)-Vector2.ONE*mini(3,int(token.depth)-1)*2)*zoom+pan+Vector2(offset*zoom,0)
+				for stack in range(mini(4,int(token.depth))):
+					marker_layer.draw_texture_rect_region(token.texture,Rect2(at+Vector2.ONE*stack*4*zoom,Vector2(80,80)*zoom),token.rect)
+			if history_focus != INVALID:
+				var point := center_of(history_focus)*zoom+pan+Vector2(offset*zoom,0)
+				var target := Rect2(point-Vector2(64,48)*zoom,Vector2(128,96)*zoom)
+				var attack := false
+				if history_attack_type in [2,12]:
+					for facing in range(mini(6,history_attack_directions.size())):
+						if int(history_attack_directions[facing])>0 and assets.history_attacks.size()>facing and assets.history_attacks[facing]!=null:
+							marker_layer.draw_texture_rect(assets.history_attacks[facing],target,false)
+							attack = true
+				if not attack and assets.history_target!=null: marker_layer.draw_texture_rect(assets.history_target,target,false)
+
+		return
 	_draw_path()
 	for offset: float in _offsets():
 		var shift := Vector2(offset * zoom, 0)
@@ -613,3 +723,39 @@ func _draw_camera() -> void:
 		var view := Rect2((origin + Vector2(offset, 0)) * zoom + pan, extent * zoom)
 		marker_layer.draw_rect(view, Color(1.0, 0.87, 0.5, 0.10))
 		marker_layer.draw_rect(view, Color("ffe39a"), false, 1.5)
+
+func set_history_frame(data: Dictionary) -> bool:
+	var error: String=assets.accept_history(data)
+	if not error.is_empty():
+		push_warning(error)
+		return false
+	history_active = true
+	history_attack_type = int(data.get("attack_type",-1))
+	history_attack_directions = data.get("attack_directions",[])
+	history_tokens.clear()
+	for regime: Dictionary in data.get("regimes",[]): world.regimes[int(regime.index)]=regime
+	for token: Dictionary in data.get("tokens",[]):
+		var index:=int(token.get("atlas",-1))
+		var rect: Array=token.get("rect",[])
+		if index<0 or index>=assets.history_textures.size() or rect.size()!=4: continue
+		history_tokens.append({"coord":Vector2i(int(token.x),int(token.y)),"texture":assets.history_textures[index],
+			"rect":Rect2(rect[0],rect[1],rect[2],rect[3]),"depth":int(token.get("depth",1))})
+	var changed: Dictionary = {}
+	var terrain_changed := false
+	for owner: Array in data.get("owners",[]):
+		var coord := Vector2i(int(owner[0]),int(owner[1]))
+		var hex: Dictionary = world.hexes.get(coord,{})
+		if hex.is_empty(): continue
+		var visibility := "unknown" if int(owner[3])<0 else "visible" if int(owner[5])>0 else "remembered"
+		if int(hex.get("regime",-2))!=int(owner[2]) or int(hex.terrain)!=int(owner[3]) or hex.visibility!=visibility:
+			changed[Vector2i(coord.x/CHUNK_SIZE,coord.y/CHUNK_SIZE)] = true
+			terrain_changed = terrain_changed or int(hex.terrain)!=int(owner[3]) or hex.visibility!=visibility
+			hex["regime"]=int(owner[2]);hex["terrain"]=int(owner[3]);hex["sprite"]=int(owner[4]);hex["visibility"]=visibility
+	if terrain_changed and terrain_renderer.active: terrain_renderer.set_world(world,_terrain_color)
+	for node: Node in overlay_root.get_children():
+		if changed.has(node.get_meta("group",Vector2i(-1,-1))): node.queue_redraw()
+	var focus: Array = data.get("focus",[-1,-1])
+	history_focus = Vector2i(int(focus[0]),int(focus[1]))
+	selected = INVALID
+	marker_layer.queue_redraw()
+	return true

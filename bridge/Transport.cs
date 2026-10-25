@@ -185,6 +185,9 @@ namespace Segodot.Bridge
                                 if (error != null) throw error;
                             }
                             writer.WriteLine(Json().Serialize(GameAdapter.Obj("id", id, "status", "ok", "data", response)));
+                            if (LibraryRuntime.Enabled && LibraryRuntime.QuitRequested
+                                && (string)request["command"] == "native_action")
+                                LibraryRuntime.QuitResponseSent = true;
                         }
                         catch (Exception exception)
                         {

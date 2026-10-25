@@ -63,6 +63,7 @@ class NativeTests(unittest.TestCase):
             raw = self.client.request("get_map_counters", context=snapshot["context"], graphics_revision=snapshot["graphics_revision"], raw_rgba=True)
             pixels = Path(config["asset_dir"]) / raw["rgba_path"]
             self.assertEqual(pixels.stat().st_size, raw["width"] * raw["height"] * 4)
+            self.assertTrue(any(pixels.read_bytes()[3::4]), "Counter atlas contains visible artwork")
             self.assertEqual(counters["counters"], raw["counters"])
             expected = {u["index"] for u in snapshot["units"]} | {u["index"] for u in snapshot.get("contacts", [])}
             self.assertEqual({c["unit"] for c in counters["counters"]}, expected)
@@ -75,6 +76,35 @@ class NativeTests(unittest.TestCase):
         again = self.client.request("get_native_ui")
         self.assertEqual(self.ui["state_id"], again["state_id"])
         self.assertEqual(self.ui["panels"], again["panels"])
+
+    def test_counter_patch_pixels_and_unchanged_reads(self):
+        self.writable_map()
+        world=self.client.request("get_snapshot")
+        args=dict(context=world["context"],graphics_revision=world["graphics_revision"],raw_rgba=True)
+        full=self.client.request("get_map_counters",**args)
+        if not full["counters"]:self.skipTest("Save has no visible counters")
+        config=json.loads(CONNECTION.read_text())
+        full_path=Path(config["asset_dir"])/full["rgba_path"]
+        original=full_path.read_bytes()
+        known={str(c["unit"]):c["asset_id"] for c in full["counters"]}
+        same=self.client.request("get_map_counters",known_counter_assets=known,**args)
+        self.assertTrue(same["partial"])
+        self.assertEqual(same["counters"],[])
+        self.assertNotIn("rgba_path",same)
+        # Godot JSON numbers arrive as floating point (e.g. 42.0).
+        numeric={str(c["unit"]):float(c["generation"]) for c in full["counters"]}
+        same=self.client.request("get_map_counters",known_counter_assets=numeric,**args)
+        self.assertEqual(same["counters"],[])
+        chosen=full["counters"][0]
+        known.pop(str(chosen["unit"]))
+        x,y=chosen["rect"][:2]
+        expected=b"".join(original[((y+row)*full["width"]+x)*4:((y+row)*full["width"]+x+80)*4] for row in range(120))
+        for _ in range(3):
+            patch=self.client.request("get_map_counters",known_counter_assets=known,**args)
+            self.assertEqual([c["unit"] for c in patch["counters"]],[chosen["unit"]])
+            self.assertEqual((patch["width"],patch["height"]),(80,120))
+            self.assertEqual((Path(config["asset_dir"])/patch["rgba_path"]).read_bytes(),expected,"Partial upload retains every original counter pixel")
+        self.assertEqual(full_path.read_bytes(),original,"Delta slots cannot overwrite a cached full atlas")
         ids = [c["id"] for c in self.controls()]
         self.assertEqual(len(ids), len(set(ids)))
         self.assertTrue(ids)
@@ -84,6 +114,69 @@ class NativeTests(unittest.TestCase):
             self.assertIn(panel["kind"], ("window", "screen"))
         self.assertEqual(len(self.ui["canvas"]), 2)
         self.assertIn("audio", self.ui)
+
+    def test_cached_counter_pixels_match_fresh_original_draws(self):
+        self.writable_map()
+        world=self.client.request("get_snapshot")
+        full=self.client.request("get_map_counters",context=world["context"],graphics_revision=world["graphics_revision"],raw_rgba=True)
+        config=json.loads(CONNECTION.read_text())
+        original=(Path(config["asset_dir"])/full["rgba_path"]).read_bytes()
+        # This conservative world revision clears the counter cache without changing
+        # any counter artwork; the next read must call the original drawing routines.
+        self.client.request("set_audio",context=world["context"],operation_id=uuid.uuid4().hex)
+        world=self.client.request("get_snapshot")
+        fresh=self.client.request("get_map_counters",context=world["context"],graphics_revision=world["graphics_revision"],raw_rgba=True)
+        self.assertEqual((Path(config["asset_dir"])/fresh["rgba_path"]).read_bytes(),original)
+
+    def test_list_scrolling_preserves_selection_and_world(self):
+        self.writable_map()
+        self.key(78)
+        ui=self.client.request("get_native_ui")
+        button=self.find("BLUEPRINTS",ui)
+        self.action(kind="click",target=button["id"])
+        ui=self.client.request("get_native_ui")
+        listing=next((c for c in self.controls(ui) if c["type"]=="list" and len(c["rows"])>c["visible_rows"]+1),None)
+        if listing is None:self.skipTest("Save has no Blueprint list longer than its viewport")
+        original_top,selected=listing["top_item"],listing["selected"]
+        revision=ui["graphics_revision"]
+        result=self.action(kind="scroll",target=listing["id"],delta=3)["ui"]
+        after=next(c for c in self.controls(result) if c["id"]==listing["id"])
+        self.assertGreater(after["top_item"],original_top)
+        self.assertEqual(after["selected"],selected)
+        self.assertEqual(result["graphics_revision"],revision)
+        self.action(kind="scroll",target=listing["id"],top_item=original_top)
+
+    def test_native_history_atlas_and_seeking(self):
+        self.writable_map()
+        player=self.client.request("get_snapshot")["player_regime"]
+        self.key(72)
+        history=self.client.request("get_native_history")
+        self.assertEqual(history["observer"],player)
+        config=json.loads(CONNECTION.read_text())
+        for atlas in history["atlases"]:
+            pixels=(Path(config["asset_dir"])/atlas["rgba_path"]).read_bytes()
+            self.assertEqual(len(pixels),atlas["width"]*atlas["height"]*4)
+            self.assertTrue(any(pixels[3::4]))
+        owners={(row[0],row[1]):row[2] for row in history["owners"]}
+        for token in history["tokens"]:
+            self.assertGreaterEqual(owners[(token["x"],token["y"])],-1)
+        if history["steps"]>0:
+            ui=self.client.request("get_native_ui")
+            slider=next(c for c in self.controls(ui,panel="HistoryOrderWindowClass") if c["type"]=="slider")
+            step=min(5,history["steps"])
+            self.action(kind="value",target=slider["id"],value=step)
+            delta=self.client.request("get_native_history",last_frame_id=history["frame_id"])
+            merged={(row[0],row[1]):row for row in history["owners"]}
+            merged.update({(row[0],row[1]):row for row in delta["owners"]})
+            full=self.client.request("get_native_history")
+            self.assertEqual(merged,{(row[0],row[1]):row for row in full["owners"]},"History deltas reproduce the full observer-filtered map")
+            self.assertFalse(delta["owners_full"])
+            unchanged=self.client.request("get_native_history",last_frame_id=full["frame_id"])
+            self.assertTrue(unchanged["unchanged"])
+            self.assertNotIn("owners",unchanged)
+            self.assertEqual(self.client.request("get_native_history")["step"],step)
+            self.action(kind="value",target=slider["id"],value=0)
+            self.assertEqual(self.client.request("get_native_history")["step"],0)
 
     def test_guard_replay_and_screen_navigation(self):
         self.writable_map()
@@ -107,13 +200,37 @@ class NativeTests(unittest.TestCase):
         self.assertTrue(vidcom["panels"], "Vidcom must export its paint-time text/choices")
         self.assertTrue(self.key(27)["ready"])
 
+    def test_vidcom_timed_pages_advance(self):
+        self.writable_map()
+        ui = self.key(86)
+        try:
+            for _ in range(12):
+                page = ui.get("cinematic_page") or {}
+                if page.get("timer_active") and 0 < page.get("timer_ms", 0) <= 1000:
+                    initial = page["page"]
+                    deadline = time.monotonic() + 3
+                    while time.monotonic() < deadline:
+                        time.sleep(.04)
+                        ui = self.client.request("get_native_ui")
+                        if (ui.get("cinematic_page") or {}).get("page") != initial:
+                            break
+                    self.assertNotEqual((ui.get("cinematic_page") or {}).get("page"), initial,
+                                        "Original cinematic timers advance without an extra click")
+                    return
+                if not any(c["id"] == "screen:continue" for c in self.controls(ui)):
+                    break
+                ui = self.action(kind="click", target="screen:continue")["ui"]
+            self.skipTest("Save has no short timed Vidcom sequence in its first twelve pages")
+        finally:
+            self.key(27)
+
     def test_strategic_filters_and_target_map(self):
         self.writable_map()
         ui = self.action(kind="system", system="diplomacy")["ui"]
         panel = next(p for p in ui["panels"] if p["name"] == "TabSMapWindowClass2")
         overview = next(c for c in panel["controls"] if c["source"] == "MiniMapPartClass")
         self.assertTrue(any(c.get("native_map") for c in overview["art"]), "Overview base must use native source terrain")
-        self.assertGreater(len(overview["art"]), 4000, "The full map's original overlays must survive the old command limit")
+        self.assertGreater(sum(len(c.get("primitives", [c])) for c in overview["art"]), 4000, "The full map's original overlays must survive the old command limit")
         region = self.find("Click to select a Regime", ui)
         with self.assertRaisesRegex(RuntimeError, "invalid_argument"):
             self.action(kind="click", target=region["id"], offset_x=region["rect"][2], offset_y=10)
@@ -133,7 +250,7 @@ class NativeTests(unittest.TestCase):
         ui = self.action(kind="click", target=self.find("Select or change the Target", ui)["id"])["ui"]
         overview = next(c for c in self.controls(ui, "TabCardsWindowClass2") if c["source"] == "MiniMapPartClass")
         self.assertTrue(any(c.get("native_map") for c in overview["art"]))
-        self.assertTrue(any(c.get("shape") == "rect" for c in overview["art"]), "Original target filters must be present above native terrain")
+        self.assertTrue(any(c.get("shape") == "rect" or any(p[0] in (0,1) for p in c.get("primitives", [])) for c in overview["art"]), "Original target filters must be present above native terrain")
         self.assertFalse(any("image_path" in c for c in overview["art"]), "Suppressed DrawHex placeholders must never become overview artwork")
 
     def test_preferences_slider_and_checkbox(self):
@@ -266,8 +383,21 @@ class NativeTests(unittest.TestCase):
         self.assertTrue(hover["path"] or hover["move_path"], "Original pathfinding preview must be exported")
         self.assertGreaterEqual(hover["cost"], 0)
         # Respect the original preference: a selection click can cancel the active order.
-        self.action(kind="hex", x=destination[0], y=destination[1], button=ui["order_target_button"])
+        response=self.action(kind="hex", x=destination[0], y=destination[1], button=ui["order_target_button"],
+                             include_move_presentation=True,known_snapshot_id=float(world["snapshot_id"]))
+        delta=response["snapshot"]
+        self.assertEqual(delta["type"],"world_delta")
+        self.assertEqual(delta["base_snapshot_id"],world["snapshot_id"])
         after = self.client.request("get_snapshot")
+        reconstructed={(h["x"],h["y"]):h for h in world["hexes"]}
+        for change in delta["hex_changes"]:
+            coord=(change["x"],change["y"])
+            h=reconstructed[coord].copy()
+            for key in change["remove"]:h.pop(key,None)
+            h.update(change["set"]);reconstructed[coord]=h
+        self.assertEqual(reconstructed,{(h["x"],h["y"]):h for h in after["hexes"]})
+        for key in after.keys()-{"type","hexes","snapshot_id","queue_ms","server_ms"}:
+            self.assertEqual(delta[key],after[key],key)
         moved = next(u for u in after["units"] if u["index"] == unit["index"])
         self.assertEqual((moved["x"], moved["y"]), destination)
         self.assertLess(moved["ap"], unit["ap"])

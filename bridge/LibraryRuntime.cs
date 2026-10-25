@@ -9,6 +9,7 @@ namespace Segodot.Bridge
     internal static class LibraryRuntime
     {
         internal static bool Enabled;
+        internal static volatile bool QuitRequested, QuitResponseSent;
         internal static Action Wake;
         internal static Action<Form1, string, EventArgs> Input;
         internal static Action<string> Load;

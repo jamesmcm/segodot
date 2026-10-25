@@ -30,12 +30,16 @@ var minimap: Control
 var cinematic: TextureRect
 var strategic_map: Control
 var toast: Label
-var settings := ConfigFile.new()
+var settings := preload("res://scripts/launcher_settings.gd").new()
+var ui_scale := 1.0
+var terrain_icons := false
+var terrain_mod_dir := ""
 var wasd_pan := false
-const SETTINGS_PATH := "user://segodot.cfg"
+
 var toast_until := 0
 
 var world: RefCounted
+var world_timings: Dictionary = {}
 var ui: Dictionary = {}
 var actions: Array = []
 var held_keys: Dictionary = {}
@@ -50,11 +54,14 @@ var next_audio := 0
 var next_report := 0
 var next_frame := 0
 var cinematic_frame_id := ""
+var history_frame_id := ""
+var history_camera: Array = []
 var dialog_answer: Dictionary = {}
 
 var want_world := false
 var want_counters := false
 var last_logistics := -1
+var last_operational := false
 var want_manifest := false
 var manifest_context := ""
 var manifest: Dictionary = {}
@@ -103,7 +110,9 @@ func _ready() -> void:
 		elif command == "dialog_action": next_dialog = 0; next_ui = 0)
 	audio_bridge.response.connect(func(command, data): audio_manager.accept_events(data))
 	report_bridge.response.connect(func(command, data): report_panel.accept_feed(data))
-	frame_bridge.response.connect(func(_command, data): _accept_cinematic(data))
+	frame_bridge.response.connect(func(command, data):
+		if command == "get_native_history": _accept_history(data)
+		else: _accept_cinematic(data))
 	ui_bridge.response.connect(func(command, data):
 		ui_cursor = int(data.get("latest", ui_cursor))
 		for event: Dictionary in data.get("events", []): _apply_ui_event(str(event.get("kind", ""))))
@@ -136,6 +145,8 @@ func _build_ui() -> void:
 	map_view.wasd_panning = wasd_pan
 	map_view.visible = false
 	hud = Hud.new()
+	hud.ui_scale = ui_scale
+	hud.frontend_values = _frontend_values()
 	hud.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	hud.action.connect(_action)
 	hud.pointer_blocked.connect(_clear_hover)
@@ -189,12 +200,15 @@ func _channel() -> Node:
 	channel.command_failed.connect(func(command, code, message):
 		# Presentation polls are expected to be rejected while the AI owns the simulation;
 		# do not cover the turn playback frame with a repeating busy toast.
-		var presentation: bool = command in ["get_native_ui", "get_snapshot", "get_render_manifest", "get_map_counters", "get_cinematic_frame"]
+		var presentation: bool = command in ["get_native_ui", "get_snapshot", "get_render_manifest", "get_map_counters", "get_cinematic_frame", "get_native_history", "get_live_reports", "hover_hex", "resize_canvas"]
 		channel.set_meta("presentation_failure", presentation and (code in ["busy", "not_ready"] or (command == "get_map_counters" and code == "stale_context")))
 		if command == "get_map_counters" and code == "stale_context":
 			want_world = true
 			want_counters = false
 		if command == "get_map_counters" and code in ["busy", "not_ready"]: want_counters = true
+		if command == "resize_canvas" and code in ["busy","not_ready"]:
+			resize_pending = false
+			next_resize_check = Time.get_ticks_msec()+500
 		if code in ["stale_ui", "stale_context", "busy", "not_ready"]: next_ui = 0)
 	return channel
 
@@ -202,6 +216,8 @@ func _authenticated(_info: Dictionary) -> void:
 	var directory := str(bridge.config.get("asset_dir", ""))
 	# Source artwork/fonts are independent of the terrain manifest. The menu has no saved
 	# world yet, but its windows still need the installed graphics.
+	map_view.terrain_renderer.terrain_mod_dir = terrain_mod_dir
+	map_view.terrain_renderer.terrain_icons = terrain_icons
 	map_view.set_asset_dir(directory)
 	hud.set_assets(map_view.assets, directory)
 	if not ui.is_empty(): hud.set_state(ui, ui.get("panels", []))
@@ -224,6 +240,10 @@ func _process(_delta: float) -> void:
 			if command == "native_action":
 				action["audio_after"] = audio_manager.last_sequence
 				action["audio_epoch"] = audio_manager.event_epoch
+				if action.get("kind")=="hex" and int(ui.get("order_type",0))==1:
+					action["include_move_presentation"]=true
+					action["known_counter_assets"]=map_view.assets.known_counter_assets()
+					if world != null: action["known_snapshot_id"]=world.data.get("snapshot_id",-1)
 			input_bridge.request(command, action)
 		elif hover_pending:
 			hover_pending = false
@@ -245,7 +265,7 @@ func _process(_delta: float) -> void:
 			bridge.request("get_snapshot")
 		elif want_counters and world != null and ui.get("ready", false) and not ui.get("busy", false):
 			want_counters = false
-			bridge.request("get_map_counters", {"context": world.data.context, "graphics_revision": world.data.graphics_revision, "raw_rgba": true})
+			bridge.request("get_map_counters", {"context": world.data.context, "graphics_revision": world.data.graphics_revision, "raw_rgba": true,"known_counter_assets":map_view.assets.known_counter_assets()})
 		elif now >= next_ui:
 			next_ui = now + _ui_interval()
 			bridge.request("get_native_ui")
@@ -268,6 +288,9 @@ func _process(_delta: float) -> void:
 	if frame_bridge != null and frame_bridge.is_authenticated and frame_bridge.pending.is_empty() and now >= next_frame and _has_cinematic_screen():
 		next_frame = now + (100 if bool(ui.get("busy", false)) else 140)
 		frame_bridge.request("get_cinematic_frame", {"last_frame_id": cinematic_frame_id, "raw_rgba": true})
+	elif frame_bridge != null and frame_bridge.is_authenticated and frame_bridge.pending.is_empty() and now >= next_frame and ui.get("native_history",false):
+		next_frame = now + 100
+		frame_bridge.request("get_native_history",{"last_frame_id":history_frame_id})
 	if world != null and minimap.visible:
 		minimap.map.native_view_rect = Rect2(-map_view.pan / map_view.zoom, map_view.size / map_view.zoom)
 		minimap.map.marker_layer.queue_redraw()
@@ -278,7 +301,27 @@ func _process(_delta: float) -> void:
 		_maybe_resize()
 
 func _has_cinematic_screen() -> bool:
-	return not bool(ui.get("native_cinematic", false)) and str(ui.get("screen", "")) in ["DynamicCinematicsScreenClass", "CinematicsScreenClass", "HistoryScreenClass2", "GameLoopScreenClass2"]
+	return not bool(ui.get("native_history",false)) and not bool(ui.get("native_cinematic", false)) and str(ui.get("screen", "")) in ["DynamicCinematicsScreenClass", "CinematicsScreenClass", "HistoryScreenClass2", "GameLoopScreenClass2"]
+
+func _accept_history(data: Dictionary) -> void:
+	if not ui.get("native_history",false): return
+	if data.get("unchanged",false): return
+	if data.get("world") is Dictionary:
+		_accept_world(data.world)
+		if data.get("manifest") is Dictionary: _response("get_render_manifest",data.manifest)
+	if world == null: return
+	if not map_view.set_history_frame(data): return
+	history_frame_id = str(data.get("frame_id",""))
+	map_view.visible = true
+	hud.visible = true
+	cinematic.visible = false
+	var camera: Array = data.get("camera",[])
+	if camera.size()==3 and camera != history_camera:
+		history_camera = camera.duplicate()
+		var source_zoom := 0.25 if int(camera[2])<0 else 0.5 if int(camera[2])==0 else 1.0
+		map_view.zoom = source_zoom * hud.canvas_root.scale.x
+		map_view.pan = hud.canvas_root.position + (Vector2(64,48)-Vector2(float(camera[0])*106,float(camera[1])*96))*map_view.zoom
+		map_view._update_camera()
 
 func _accept_cinematic(data: Dictionary) -> void:
 	if bool(ui.get("native_cinematic", false)) or str(data.get("screen", "")) != str(ui.get("screen", "")) or data.get("context", "") != ui.get("context", ""): return
@@ -313,12 +356,25 @@ func _response(command: String, data: Dictionary) -> void:
 		"native_action":
 			if data.get("audio_events") is Dictionary: audio_manager.accept_events(data.audio_events)
 			if data.get("ui") is Dictionary: _accept_ui(data.ui)
+			if data.get("snapshot") is Dictionary:
+				want_world = false
+				_accept_world(data.snapshot)
+			if data.get("counters") is Dictionary:
+				want_counters = false
+				_response("get_map_counters",data.counters)
 			next_ui = Time.get_ticks_msec() + _ui_interval()
+		"resize_canvas":
+			resize_pending=false
+			next_ui=0
+			next_resize_check=Time.get_ticks_msec()+500
 		"get_snapshot": _accept_world(data)
 		"get_map_counters":
+			if data.has("selected_unit") and int(data.selected_unit)!=selected_unit:
+				want_counters=true
+				return
 			var counter_error: String = map_view.accept_counters(data)
 			if counter_error.is_empty():
-				minimap.map.accept_counters(data)
+				minimap.accept_counters(data)
 				strategic_map.map_view.accept_counters(data)
 			else: _error(counter_error)
 		"get_render_manifest":
@@ -347,15 +403,24 @@ func _response(command: String, data: Dictionary) -> void:
 			next_ui = 0
 
 func _ui_interval() -> int:
+	var page = ui.get("cinematic_page")
+	if page is Dictionary and page.get("timer_active",false): return clampi(int(page.get("timer_ms",100))/2,16,100)
 	return 140 if ui.get("busy", false) or (order_active and map_view.movement_id.is_empty()) else 800
 
 func _accept_ui(data: Dictionary) -> void:
+	if data.get("quit_requested",false):
+		get_tree().quit()
+		return
 	var session := str(data.get("ui_session", ""))
 	var serial := int(data.get("ui_serial", -1))
 	if not session.is_empty():
 		if session == ui_session and serial < ui_serial: return
 		ui_session = session
 		ui_serial = serial
+	if not data.get("native_history",false):
+		history_frame_id = ""
+		history_camera.clear()
+		map_view.history_active = false
 	ui = data
 	var audio: Dictionary = data.get("audio", {})
 	if audio.is_empty():
@@ -381,6 +446,10 @@ func _accept_ui(data: Dictionary) -> void:
 			last_logistics = logistics
 			# The overlay values ship with the snapshot, so fetch them after a layer toggle.
 			want_world = true
+		var operational := bool(layers.get("logistics_range",false))
+		if operational != last_operational:
+			last_operational = operational
+			want_world = true
 	if bool(data.get("busy", false)):
 		if not busy_active:
 			busy_active = true
@@ -401,11 +470,14 @@ func _accept_ui(data: Dictionary) -> void:
 	if selected_hex.size() == 2:
 		var coord := Vector2i(int(selected_hex[0]), int(selected_hex[1]))
 		if map_view.selected != coord:
+			if layers.get("logistics_range",false): want_world=true
 			map_view.selected = coord
 			map_view.marker_layer.queue_redraw()
 	if map_view.selected_unit != selected_unit:
+		if data.get("ready",false) and not data.get("busy",false): want_counters=true
+		if layers.get("logistics_range",false): want_world=true
 		map_view.selected_unit = selected_unit
-		for child: Node2D in map_view.overlay_root.get_children(): child.queue_redraw()
+		map_view._redraw_counters()
 	if not data.get("native", false):
 		_error("Restart the engine with the native interface enabled.")
 
@@ -422,6 +494,8 @@ func _layout_hud_insets(panels: Array) -> void:
 		elif name in ["PlayExtraWindowClass2", "UdsOrderWindowClass"]:
 			var canvas_height := float(ui.get("canvas", [0, 1080])[1])
 			bottom = maxf(bottom, canvas_height - float(pos[1]) + 8.0)
+	right *= hud.canvas_root.scale.x
+	bottom *= hud.canvas_root.scale.y
 	if minimap != null and (not is_equal_approx(minimap.inset_right, right) or not is_equal_approx(minimap.inset_bottom, bottom)):
 		minimap.inset_right = right
 		minimap.inset_bottom = bottom
@@ -435,18 +509,29 @@ func _accept_world(data: Dictionary) -> void:
 		next_ui = 0
 		return
 	var next := World.new()
-	var error: String = next.load_snapshot(data)
-	if not error.is_empty(): _error(error); return
+	var started := Time.get_ticks_usec()
+	var error: String = next.load_delta(data,world) if data.get("type")=="world_delta" else next.load_snapshot(data)
+	if not error.is_empty():
+		if data.get("type")=="world_delta": want_world = true
+		else: _error(error)
+		return
+	world_timings = {"load_us":Time.get_ticks_usec()-started}
 	var first: bool = world == null or str(world.data.context).get_slice(":", 0) != str(data.get("context", "")).get_slice(":", 0) or world.data.map != data.get("map", {})
 	var refresh_counters: bool = first or str(data.get("graphics_revision", "")) != last_snapshot_revision or map_view.assets.counters.is_empty()
 	world = next
 	last_snapshot_revision = str(data.get("graphics_revision", ""))
 	map_view.visible = true
+	started = Time.get_ticks_usec()
 	map_view.set_world(world)
+	world_timings.main_us = Time.get_ticks_usec()-started
 	if not ui.is_empty(): map_view.selected_unit = int(ui.get("hud", {}).get("selected_unit", -1))
 	want_counters = refresh_counters
+	started = Time.get_ticks_usec()
 	minimap.set_world(world)
+	world_timings.minimap_us = Time.get_ticks_usec()-started
+	started = Time.get_ticks_usec()
 	strategic_map.set_world(world)
+	world_timings.strategic_us = Time.get_ticks_usec()-started
 	if manifest_context != str(data.get("context", "")):
 		manifest_context = str(data.get("context", ""))
 		want_manifest = bridge != null and bridge.is_authenticated
@@ -475,6 +560,7 @@ func _hex_clicked(coord: Vector2i, button: int) -> void:
 	_action({"kind": "hex", "x": coord.x, "y": coord.y, "button": button})
 
 func _map_hovered(coord: Vector2i) -> void:
+	if ui.get("native_history",false): return
 	if int(ui.get("order_type", 0)) <= 0:
 		return
 	if coord == hover_wanted: return
@@ -499,9 +585,14 @@ func _maybe_resize() -> void:
 	if bridge == null or not bridge.is_authenticated: return
 	if not ui.get("ready", false) or ui.get("busy", false) or int(ui.get("order_type", 0)) > 0: return
 	if str(ui.get("screen", "")) not in ["PlayScreenClass", "PlayScreenClass2"]: return
+	# Keep an in-progress decision's resolved values and scroll state alive while the
+	# window changes size. The native canvas fits it until the document is closed.
+	for panel: Dictionary in ui.get("panels",[]):
+		for control: Dictionary in panel.get("controls",[]):
+			if control.get("type","")=="uds": return
 	var canvas: Array = ui.get("canvas", [])
 	if canvas.size() != 2: return
-	var target := Vector2i(clampi(int(size.x), 1280, 3840), clampi(int(size.y), 768, 2160))
+	var target := Vector2i(clampi(roundi(size.x/ui_scale), 1280, 3840), clampi(roundi(size.y/ui_scale), 768, 2160))
 	if absi(target.x - int(canvas[0])) < 3 and absi(target.y - int(canvas[1])) < 3: return
 	resize_pending = true
 	resize_deadline = Time.get_ticks_msec() + 4000
@@ -510,6 +601,9 @@ func _maybe_resize() -> void:
 	actions.append(operation)
 
 func _action(arguments: Dictionary) -> void:
+	if arguments.get("command", "") == "frontend_setting":
+		_frontend_setting(arguments)
+		return
 	# The minimap is a local camera overlay. The S.MAP button uses the original strategic
 	# controller and all its filters; F4 remains the freely zoomable camera overview.
 	if arguments.get("kind") == "click":
@@ -533,15 +627,63 @@ func _key(code: int) -> void:
 func _system(system: String) -> void: _action({"kind": "system", "system": system})
 
 func _load_settings() -> void:
-	settings.load(SETTINGS_PATH)
-	wasd_pan = bool(settings.get_value("input", "wasd_pan", false))
+	var config: Variant = JSON.parse_string(FileAccess.get_file_as_string(connection_path)) if FileAccess.file_exists(connection_path) else {}
+	var path: String = str(config.get("settings_path",OS.get_environment("HOME").path_join(".segodot/settings.toml"))) if config is Dictionary else OS.get_environment("HOME").path_join(".segodot/settings.toml")
+	settings.load_file(path)
+	wasd_pan = bool(settings.get_value("ui","wasd_pan",false))
+	ui_scale = clampf(float(settings.get_value("ui","scale",1.0)),0.75,2.0)
+	terrain_icons = bool(settings.get_value("ui","terrain_icons",false))
+	terrain_mod_dir = _expand_home(str(settings.get_value("paths","terrain_mod_dir",OS.get_environment("HOME").path_join("dastacticterrain"))))
+
+func _expand_home(path: String) -> String:
+	return OS.get_environment("HOME")+path.substr(1) if path.begins_with("~/") else path
+
+func _frontend_values() -> Dictionary:
+	var result := {"scale":ui_scale,"terrain_icons":terrain_icons,"wasd_pan":wasd_pan}
+	for key: String in ["game_dir","save_dir","terrain_mod_dir"]: result[key]=settings.get_value("paths",key,"")
+	return result
 
 func _save_settings() -> void:
-	settings.set_value("input", "wasd_pan", wasd_pan)
-	settings.save(SETTINGS_PATH)
+	settings.set_value("ui","wasd_pan",wasd_pan)
+	settings.set_value("ui","scale",ui_scale)
+	settings.set_value("ui","terrain_icons",terrain_icons)
+	if settings.save_file() != OK: _error("Could not save "+settings.path)
+
+func _frontend_setting(arguments: Dictionary) -> void:
+	if arguments.has("event"):
+		_apply_ui_event(str(arguments.event))
+		return
+	var key := str(arguments.get("key",""))
+	match key:
+		"scale":
+			ui_scale = clampf(float(arguments.value),0.75,2.0)
+			hud.ui_scale = ui_scale
+			hud._fit()
+			next_resize_check = 0
+		"terrain_icons":
+			terrain_icons = bool(arguments.value)
+			_reload_terrain_mod()
+		"wasd_pan": _apply_ui_event("wasd_pan")
+		"game_dir", "save_dir", "terrain_mod_dir":
+			settings.set_value("paths",key,str(arguments.value))
+			if key=="terrain_mod_dir":
+				terrain_mod_dir=_expand_home(str(arguments.value))
+				_reload_terrain_mod()
+			_toast("Path saved for the next launch.",4000)
+	_save_settings()
+	hud.frontend_values = _frontend_values()
+	# Keep the active slider alive during dragging; refresh the pane after the next UI change.
+
+func _reload_terrain_mod() -> void:
+	if map_view == null: return
+	map_view.terrain_renderer.terrain_mod_dir = terrain_mod_dir
+	map_view.terrain_renderer.terrain_icons = terrain_icons
+	if not manifest.is_empty() and world != null:
+		map_view.accept_manifest(manifest,bridge.config.get("asset_dir",""))
 
 func _apply_ui_event(action: String) -> void:
 	match action:
+		"quit_desktop": get_tree().quit()
 		"wasd_pan":
 			wasd_pan = not wasd_pan
 			map_view.wasd_panning = wasd_pan

@@ -8,7 +8,7 @@ This is a substantial rendering migration, with remaining compatibility work: th
 
 ## Run
 
-Requirements: Linux, Godot 4.3+ (tested with 4.7.2), Python 3.9+, Mono `mcs` with .NET Framework 4.8 reference assemblies, libgdiplus/fontconfig, an installed Steam copy of Shadow Empire, Harmony in `seharmony/`, and an implementation of Microsoft.VisualBasic.dll. The host discovers the VB runtime from installed Proton Wine-Mono files; it does not run Proton. Optional matching Windows fonts are read from an existing prefix. Xvfb and a working Proton prefix are needed for the original-game comparison backend.
+Requirements: Linux, Godot 4.3+ (tested with 4.7.2), Python 3.11+, Mono `mcs` with .NET Framework 4.8 reference assemblies, libgdiplus/fontconfig, an installed Steam copy of Shadow Empire, Harmony in `seharmony/`, and an implementation of Microsoft.VisualBasic.dll. The host discovers the VB runtime from installed Proton Wine-Mono files; it does not run Proton. Optional matching Windows fonts are read from an existing prefix. Xvfb and a working Proton prefix are needed for the original-game comparison backend.
 
 Steam DLC detection uses a user-installed native `libsteam_api.so`, discovered from installed native Steam games or supplied with `--steam-api PATH`. It queries actual ownership; if initialization is unavailable, DLC flags cannot be populated. No Steam library or proprietary game files are distributed here.
 
@@ -45,25 +45,59 @@ python tools/launch.py --compatibility-ui --save "/path/to/save.se1"
 
 Defaults use `~/.steam/steam/steamapps/common/Shadow Empire` and `steamapps/compatdata/1154840`. Override with `--game-dir`, `--prefix` (compatdata containing `pfx/`), `--proton`, `--steam-dir`, or `--port`. `SHADOW_EMPIRE_DIR` also overrides the source installation. `--prepare-only` stages/builds without running apps; `--game-only` starts just the supervised engine and bridge. For a different runtime in Godot, pass `-- --connection /absolute/path/to/connection.json`.
 
+
+Launcher and native UI preferences are saved as TOML in `~/.segodot/settings.toml`. Use `--config PATH` for an isolated profile. `--game-dir`, `--save-dir`, and `--terrain-mod-dir` override and persist the corresponding paths. A Proton prefix is optional for the native host; it can supply matching fonts, and is required only for the original-game oracle.
+
+```toml
+[paths]
+game_dir = "~/.steam/steam/steamapps/common/Shadow Empire"
+save_dir = "~/.segodot/saves"
+terrain_mod_dir = "~/dastacticterrain"
+
+[ui]
+scale = 1.0
+terrain_icons = false
+wasd_pan = false
+```
+
+**PREFS → SEGODOT** contains UI scale (75–200%, fitted to the window), the DasTactic terrain toggle, paths, and **Quit to desktop**. The pane scrolls vertically within the original preferences window. Terrain changes apply immediately using the mod's `GraphicsAlt` files; no installed assets are overwritten. Path changes apply on the next launch. UI scale reflows the original layout when the map has no active order. Main-map zoom stops at one world width.
+
+Composite decision pages use a Godot scroll viewport, original slider artwork, and individual original button/flag handlers. Zone Orders is checked through governor request, next-turn receipt, native pointer input and original confirmation. Operational-logistics colouring combines with regime colouring; zone borders and special settlement/location sprites come from original map metadata.
+
 ## Controls and fidelity
 
 The main map uses continuous Godot camera movement: **arrows** pan, **wheel or + / −** zoom, and **middle/right drag** pans. The map wraps horizontally at the world seam; terrain, transitions, picking and retained overlays use the same wrapped coordinates. A short right-click invokes the original right-click order mode. Left-click selects a hex or supplies the current order's target. Formation selection, **M** movement and **A** attack use original handlers and their validation/AP costs. The SEGODOT preferences tab has a **WASD map panning** toggle; when enabled W/A/S/D pan and Attack moves to **X**. Other original keys, modifiers, function keys and text prompts are forwarded to the original controllers.
 
 - **Esc** returns to the map/cancels an order; **N** opens management and **V** opens Vidcom. The toolbar exposes loading, saving, management, stratagems, preferences, reports and ending the turn. Native buttons, lists, tables, sliders and checkboxes invoke immutable control IDs validated against the current screen.
 - **F4** opens the nation-coloured strategic map, with borders and visible city/settlement labels. Its Nations toggle switches to terrain emphasis. Drag its header or resize grip; wheel zooms and middle/right drag pans. Clicking centers the main camera. Use **S.MAP** or the floating overview’s **Filters…** button for the original Regimes, Zones and Stats controls, rendered natively with their original selection and thematic overlays.
-- **F8 / Ctrl+M** toggles the expanded native minimap. It sits left of the right-hand controls, supports click/left-drag camera navigation and includes terrain, fog, ownership, transport, settlements, formations and detected contacts. Terrain/sprites are cached into a viewport; the camera outline updates independently during navigation.
+- **F8 / Ctrl+M** toggles the expanded native minimap. Drag its title to move the window; its × button closes it. Click/left-drag inside the map navigates the camera. It includes terrain, fog, ownership, transport, settlements, formations and detected contacts. Terrain/sprites are cached into a viewport; the camera outline updates independently during navigation.
 - **Ctrl+S / Save…** opens a native file picker and invokes the original save serializer. Loading always copies the selected save before the original loader can rewrite it.
 - Management, research, leaders, blueprints, preferences and stratagem screens reuse the original window layout and painted artwork. Captionless icon buttons, lists, matrices, sliders and checkboxes remain controller-driven. Stratagem cards keep their descriptions and the target regime list selects targets through the original controller. Composed leader/unit portraits and flags are cached once and rendered by Godot. Original modal text, confirmation, choice and file prompts use Godot dialogs.
 - Map-layer controls work natively: **Hide Units**, **Hide Labels**, **Show Hex Grid**, **Show Color**/regime tinting, and the five logistics overlays all update the Godot map. Visible enemy contacts use the original recon-limited counters, including unidentified “?” contacts; ownership borders are drawn from the fog-filtered snapshot.
 - **F4** toggles the native strategic map; **Esc** closes it. **MINI** and **F8** toggle the minimap. The minimap sits above the bottom panel, not over the right-hand controls.
 - Hovering a destination during a movement/group-order shows the original pathfinding preview as arrows in Godot, with the original AP cost in the order bar.
 - **New Blueprint** works through native model-type selection and original creation logic, including the model picker when the filter is All.
-- **Battle reports** retains completed, fog-filtered battle summaries during AI computation. During cinematic, history and turn-progress screens the original composed frame is shown (Vidcom/event art, AI move playback and turn briefings), while ordinary UI stays native. Unchanged cinematic pages reuse their uploaded texture and skip repeated PNG encoding/transfer.
+- **Battle reports** retains completed, fog-filtered battle summaries during AI computation. History and visible AI movement playback use the native map, the original observer-filtered history matrices, source counter assets and native playback controls. Static Vidcom pages use captured source artwork where supported; the remaining cinematic/turn-briefing fallback reuses unchanged frames.
 - Music and effects are captured from original `SoundMod` calls and played by Godot from installed assets. Music starts when the original preference is enabled and obeys stop/toggle events across save reloads. Original sound settings and the SEGODOT preferences actions remain connected.
 
-Unit selection retains the last complete counter atlas until its replacement arrives, prunes removed/hidden formations immediately and displays the selected unit on top of its stack. All map views share counter GPU uploads.
+Unit selection retains existing sprites until their replacements arrive, prunes removed/hidden formations immediately and displays the selected unit on top of its stack. Moves transfer only changed counter images; all map views share their GPU uploads. Counter layers stay below dialogs and HUD panels.
 
-The native renderer uses source terrain textures/transitions, roads, rivers and the original composed unit counters (silhouette, pips, numbers and AP bars). It retains world-space draw commands in visible chunks; camera movement does not rebuild the world or ask the engine to paint. Original UI fonts are loaded from the installation and text runs use the width measured by the original renderer, keeping labels and tables in their intended boxes. Exact height/coast shading and every original sprite-composition rule remain visual-port work.
+Move replies include compact map-field changes when their base snapshot is available. The
+minimap retains its geometry across updates and renders its image when visible or changed.
+Native table parsing and row-copy acceleration speed up management calculations and turn
+processing while retaining the original controllers, scripts, values and save format.
+For an original-table comparison, launch with `SEGODOT_ORIGINAL_TABLES=1 python tools/launch.py`.
+The terrain badge opens a fixed, scrollable modifier table above the bottom panel. Vidcom
+animation frames use the original timers. Strategic-map overlays retain their original draw
+order in compact primitive batches. Repeated script searches and document parsing reuse
+original results; document controls and arrays are copied independently, with picture metadata
+validated before reuse and live data tables parsed afresh. Diagnostic environment switches
+`SEGODOT_ORIGINAL_LITERALS`, `SEGODOT_ORIGINAL_SEARCH`, `SEGODOT_ORIGINAL_DOCUMENTS` and
+`SEGODOT_ORIGINAL_BLITS` (set to `1`) disable the corresponding new optimization paths.
+
+Startup uses the original welcome menu and new-game generation screens. Quit closes both the native frontend and its host. Zone Orders uses retained document identities so background UI refreshes do not invalidate its sliders or Confirm Orders; salary changes retain the original controller's exact integer values.
+
+The native renderer uses source terrain textures/transitions, roads, rivers and the original composed unit counters (silhouette, pips, numbers and AP bars). It retains world-space draw commands in visible chunks; camera movement does not rebuild the world or ask the engine to paint. Original UI fonts are loaded from the installation and text uses the original font/layout metadata, with repeated GDI layout measurements cached. Exact height/coast shading and every original sprite-composition rule remain visual-port work.
 
 `--compatibility-ui` keeps the former full-canvas/shared-memory interface and its original camera controls for comparison. The Proton comparison backend always selects this interface.
 
@@ -84,7 +118,7 @@ Native mode suppresses original screen composition, map painting, hex rasterizat
 
 ## Saves and session ownership
 
-Normal startup and loading use staged game files and copied saves; Proton mode also uses a copied prefix. The original loader **rewrites saves while loading**, so both the native Load save command and intercepted Windows open-file picker copy selected `.se1` files before invoking it. Explicit saving through the game's Save control writes to the location you choose; its default is the isolated runtime's Documents directory.
+Normal startup and loading use staged game files and copied saves; Proton mode also uses a copied prefix. The original loader **rewrites saves while loading**, so both the native Load save command and intercepted Windows open-file picker copy selected `.se1` files before invoking it. Explicit saving through the game's Save control writes to the location you choose; its default, including autosaves, is `~/.segodot/saves/`.
 
 The authenticated bridge binds only to loopback. Runtime credentials are mode 0600; do not share `connection.json`. Orders require operation IDs and current save/round/player context; native control actions additionally require the displayed screen state identifier (compatibility pointer actions use canvas identifiers). Repeated operations return cached results, and stale actions are rejected. `--read-only` disables gameplay input while retaining loading and canvas reflow.
 
@@ -104,6 +138,15 @@ xvfb-run -a godot --path segodot --script res://tests/test_native_session.gd -- 
 
 # Default native host; --exercise-writes requires a disposable copied save:
 python tests/test_native_live.py --connection .local/connection.json --exercise-writes -v
+python -m unittest discover -s tests -p test_native_numbers.py
+python -m unittest discover -s tests -p test_native_tables.py
+python -m unittest discover -s tests -p test_native_delta.py
+# Fresh disposable menu host (no --save); add --quit-menu to check Quit:
+godot --path segodot --script res://tests/test_native_menu.gd -- \
+  --managed-engine --connection "$PWD/.local/connection.json"
+# Pending Zone Orders on a disposable save; --confirm-orders executes its decision:
+godot --path segodot --script res://tests/test_native_decision.gd -- \
+  --managed-engine --connection "$PWD/.local/connection.json" --confirm-orders
 
 # Original-frame suites: launch an isolated --compatibility-ui host in a human turn:
 python tests/test_bridge_live.py --connection .local/connection.json -v

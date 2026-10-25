@@ -23,7 +23,19 @@ internal static class HostShell
     internal static void Initialize(GameClass instance, Form1 owner)
     {
         game = instance; form = owner;
+        game.FormRef = form;
         LibraryRuntime.Enabled = true;
+        string configPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "segodot-bridge.json");
+        if (File.Exists(configPath))
+        {
+            var config = new System.Web.Script.Serialization.JavaScriptSerializer().Deserialize<Dictionary<string, object>>(File.ReadAllText(configPath));
+            object saveDirectory;
+            if (config.TryGetValue("save_dir", out saveDirectory) && !String.IsNullOrEmpty(Convert.ToString(saveDirectory)))
+            {
+                game.AppPath_SAVEGAMES = Path.GetFullPath(Convert.ToString(saveDirectory)).TrimEnd(Path.DirectorySeparatorChar,Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
+                Directory.CreateDirectory(game.AppPath_SAVEGAMES);
+            }
+        }
         LibraryRuntime.Wake = () => wake.Set();
         LibraryRuntime.Input = Input;
         LibraryRuntime.Load = Load;
@@ -55,7 +67,7 @@ internal static class HostShell
 
     internal static void Load(string path)
     {
-        if (!File.Exists(path) || !path.EndsWith(".se1", StringComparison.OrdinalIgnoreCase))
+        if (!IsSaveFile(path))
             throw new BridgeError("invalid_argument", "Choose an existing .se1 save.");
         // Unzip uses temp.txt beside the save. Each load needs a private directory, including
         // concurrent hosts and reloads, and the original must never be passed to LoadClass.
@@ -95,6 +107,16 @@ internal static class HostShell
         form.PaintScreeny();
     }
 
+    internal static bool IsSaveFile(string path)
+    {
+        if (!File.Exists(path)) return false;
+        if (path.EndsWith(".se1",StringComparison.OrdinalIgnoreCase)) return true;
+        // Earlier native file pickers accidentally appended the filter description.
+        // Accept those existing save archives without renaming the player's file.
+        if (!path.EndsWith("Scenario file (*.se1)",StringComparison.OrdinalIgnoreCase)) return false;
+        using(var stream=File.OpenRead(path)) return stream.ReadByte()==0x50 && stream.ReadByte()==0x4b;
+    }
+
     internal static void Serve()
     {
         Transport.Start();
@@ -102,9 +124,8 @@ internal static class HostShell
         form.PaintScreeny();
         Transport.Log("Windowless Mono library session ready.");
         long nextTick = 0;
-        while (true)
+        while (!LibraryRuntime.QuitRequested)
         {
-            if (!game.AIThreadRunning && !game.se1ThreadRunning && !game.delegateRunning) ReportFeed.Observe(game);
             Pending pending;
             if (Transport.TryTake(out pending))
             {
@@ -112,14 +133,17 @@ internal static class HostShell
                 {
                     if (DateTime.UtcNow > pending.Deadline) throw new BridgeError("busy", "Request expired before dispatch.");
                     string command = Convert.ToString(pending.Request["command"]);
+                    if(Transport.IsInteractive(command)) DeferredCollections.Activity();
                     if ((game.AIThreadRunning || game.se1ThreadRunning || game.delegateRunning)
                         && command != "get_native_ui" && command != "get_world_summary" && command != "get_ui_frame" && command != "get_dialog"
-                        && command != "get_audio_events")
+                        && command != "get_audio_events" && command != "get_native_history"
+                        && !(command == "native_action" && NativeHistory.Active(form) && NativeUi.HistoryAction(pending.Request)))
                         throw new BridgeError("busy", "Simulation is running.");
                     long started = Stopwatch.GetTimestamp();
                     Workspace.LastQueueMs = (started - pending.QueuedAt) * 1000.0 / Stopwatch.Frequency;
                     object result = GameAdapter.Execute(game, form, pending.Request);
                     Workspace.LastDispatchMs = (Stopwatch.GetTimestamp() - started) * 1000.0 / Stopwatch.Frequency;
+                    NativeProfile.Record("bridge." + command, Workspace.LastDispatchMs);
                     string kind = pending.Request.ContainsKey("kind") ? Workspace.Text(pending.Request, "kind") : "";
                     bool presentation = command == "ui_input" && (kind == "pan" || kind == "zoom" || kind == "move" || kind == "wheel" || kind == "center");
                     if ((presentation || command.StartsWith("get_") || command == "hover_hex") && result is Dictionary<string, object>)
@@ -155,13 +179,22 @@ internal static class HostShell
                 }
                 nextTick = Stopwatch.GetTimestamp() + Stopwatch.Frequency * cadence.Interval / 1000;
             }
+            if (pending == null && !game.AIThreadRunning && !game.se1ThreadRunning && !game.delegateRunning
+                && Transport.Interactive.IsEmpty && Transport.Queue.IsEmpty && Transport.Dialog.IsEmpty) DeferredCollections.Drain();
             if (pending == null) wake.WaitOne(Math.Min(10, cadence.Interval));
         }
+        // Finish the Quit action's TCP reply before exiting. Otherwise a separately
+        // connected native frontend sees a disconnect instead of the quit flag.
+        for (int attempt = 0; attempt < 200 && !LibraryRuntime.QuitResponseSent; attempt++) wake.WaitOne(10);
     }
 
     private static void Tick()
     {
         if (form.Buisy || NativeDialogs.HasActive || form.Screeny == null) return;
+        bool loadingWindow = false;
+        foreach(var window in Workspace.Windows(form)) if(window is LoadWindow) { loadingWindow = true; break; }
+        if (!loadingWindow && !game.AIThreadRunning && !game.se1ThreadRunning && !game.delegateRunning)
+            Workspace.Tick(game,form); // Includes context invalidation for loads from the original menu.
         form.Buisy = true;
         try
         {

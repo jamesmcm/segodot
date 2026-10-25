@@ -16,6 +16,11 @@ uniform float wrap_period = 0.0;
 uniform vec4 overview_grid = vec4(0.0);
 uniform float overview_offset = 0.0;
 
+float canonical_column(float x) {
+    int width = int(map_size.x);
+    return float(((int(x) % width) + width) % width);
+}
+
 void fragment() {
     vec2 world = (UV * view_size - camera_pan) / camera_zoom;
     float pick_x = wrap_period > 0.0 ? mod(world.x, wrap_period) : world.x;
@@ -25,7 +30,7 @@ void fragment() {
     // Match the CPU odd-q picker, including the sloped corners and column parity.
     for (int dx = -1; dx <= 1; dx++) {
         float x = column + float(dx);
-        float sample_x = wrap_period > 0.0 ? mod(x, map_size.x) : x;
+        float sample_x = wrap_period > 0.0 ? canonical_column(x) : x;
         float row = floor(world.y / 96.0 - mod(sample_x, 2.0) * 0.5 + 0.5);
         {
             float y = row;
@@ -43,8 +48,11 @@ void fragment() {
     // Source textures belong to the canonical hex, including the part of column zero
     // extending left of the seam. Wrapped copies must sample that same source region.
     vec2 source_world = world;
-    if (wrap_period > 0.0) source_world.x = pick_x - (hex.x - mod(hex.x, map_size.x)) * 106.0;
-    if (wrap_period > 0.0) hex.x = mod(hex.x, map_size.x);
+    if (wrap_period > 0.0) {
+        float canonical_x = canonical_column(hex.x);
+        source_world.x = pick_x - (hex.x - canonical_x) * 106.0;
+        hex.x = canonical_x;
+    }
     if (overview) {
         // The original overview uses square, staggered cells at an integer scale.
         // Its selection/hit-test controller keeps this geometry; only the base pixels
@@ -53,7 +61,7 @@ void fragment() {
         float x = floor(grid.x);
         float parity = mod(x, 2.0);
         float y = floor(grid.y + 0.5 - parity * 0.5);
-        hex = vec2(mod(x + overview_offset, map_size.x), y);
+        hex = vec2(canonical_column(x + overview_offset), y);
         if (x < 0.0 || x >= map_size.x) hex.x = -1.0;
         source_world = vec2(hex.x * 106.0 + (fract(grid.x) - 0.5) * 80.0,
             (y + mod(hex.x, 2.0) * 0.5) * 96.0 + (grid.y - y - parity * 0.5) * 96.0);
@@ -68,7 +76,7 @@ void fragment() {
                 vec4 settings = texture(layer_settings, vec2((layer + 0.5) / layer_count, 0.5));
                 // Original terrain cache repeats every eight columns/eight rows. Sample in world
                 // space so camera movement and zoom never shift the texture inside a hex.
-                vec3 raw = texture(terrain_textures, vec3((source_world + texture_offset) / texture_period, layer)).rgb;
+                vec3 raw = textureGrad(terrain_textures, vec3((source_world + texture_offset) / texture_period, layer), dFdx(world) / texture_period, dFdy(world) / texture_period).rgb;
                 float gray = dot(raw, vec3(0.07, 0.71, 0.21));
                 color = mix(clamp(raw * settings.rgb, vec3(0.0), vec3(1.0)), vec3(gray), settings.a);
             }
