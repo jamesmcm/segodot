@@ -4,6 +4,7 @@
 Run against an isolated human turn:
   python tools/benchmark_live.py --connection .local/development/connection.json
 """
+
 import argparse
 import json
 import os
@@ -19,7 +20,9 @@ HEADER = 64
 class Client:
     def __init__(self, connection):
         self.config = json.loads(Path(connection).read_text())
-        self.socket = socket.create_connection(("127.0.0.1", self.config["port"]), timeout=12)
+        self.socket = socket.create_connection(
+            ("127.0.0.1", self.config["port"]), timeout=12
+        )
         self.stream = self.socket.makefile("rwb")
         self.sequence = 0
         self.frame_path = Path(self.config["frame_path"])
@@ -49,7 +52,9 @@ class Client:
             header = stream.read(HEADER)
             if len(header) != HEADER:
                 return None
-            version, width, height, json_size, pixel_size, slot, slot_size = struct.unpack("<QIIIIII", header[:32])
+            version, width, height, json_size, pixel_size, slot, slot_size = (
+                struct.unpack("<QIIIIII", header[:32])
+            )
             if slot > 1 or slot_size < 8:
                 # Legacy single-buffer header: odd versions are mid-write.
                 if version % 2:
@@ -123,8 +128,15 @@ def main():
     for _ in range(args.pan_steps):
         operation = os.urandom(16).hex()
         start = time.perf_counter()
-        client.send("ui_input", operation_id=operation, context=context, frame_id=frame["frame_id"],
-                    kind="pan", dx=1, dy=0)
+        client.send(
+            "ui_input",
+            operation_id=operation,
+            context=context,
+            frame_id=frame["frame_id"],
+            kind="pan",
+            dx=1,
+            dy=0,
+        )
         observed = wait_frame(client, last)
         elapsed = (time.perf_counter() - start) * 1000
         response = client.read()
@@ -159,8 +171,16 @@ def main():
     for index in range(args.zoom_steps):
         operation = os.urandom(16).hex()
         start = time.perf_counter()
-        client.send("ui_input", operation_id=operation, context=context, frame_id=frame["frame_id"],
-                    kind="wheel", delta=1 if index % 2 == 0 else -1, x=frame["width"] // 2, y=frame["height"] // 2)
+        client.send(
+            "ui_input",
+            operation_id=operation,
+            context=context,
+            frame_id=frame["frame_id"],
+            kind="wheel",
+            delta=1 if index % 2 == 0 else -1,
+            x=frame["width"] // 2,
+            y=frame["height"] // 2,
+        )
         observed = wait_frame(client, last)
         elapsed = (time.perf_counter() - start) * 1000
         response = client.read()
@@ -203,8 +223,17 @@ def main():
             "p95_ms": percentile(zoom, 0.95),
             "max_ms": round(max(zoom), 2) if zoom else None,
         },
-        "last_metadata": {key: frame.get(key) for key in
-                          ("frame_id", "last_publish_ms", "last_paint_ms", "queue_ms", "dispatch_ms", "camera")},
+        "last_metadata": {
+            key: frame.get(key)
+            for key in (
+                "frame_id",
+                "last_publish_ms",
+                "last_paint_ms",
+                "queue_ms",
+                "dispatch_ms",
+                "camera",
+            )
+        },
     }
     print(json.dumps(result, indent=2))
 

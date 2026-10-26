@@ -4,3 +4,6 @@
 __pycache__/
 /host/bin/
 /host/*.exe
+/dist/
+/.venv/
+*.pyc

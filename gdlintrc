@@ -1,0 +1,6 @@
+# Guard clauses keep protocol validation and input dispatch readable.
+disable:
+  - max-returns
+# The retained map and screen controller are larger than individual UI components.
+max-file-lines: 1600
+max-public-methods: 30

@@ -21,6 +21,7 @@ var world: RefCounted
 var manifest: Dictionary = {}
 var asset_dir := ""
 
+
 func _ready() -> void:
 	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -45,25 +46,31 @@ func _ready() -> void:
 	var original := Button.new()
 	original.text = "Filters…"
 	original.tooltip_text = "Open the original strategic map controls and thematic filters"
-	original.pressed.connect(func():
-		hide()
-		original_requested.emit())
+	original.pressed.connect(
+		func():
+			hide()
+			original_requested.emit()
+	)
 	header.add_child(original)
 	var mode := CheckButton.new()
 	mode.text = "Nations"
 	mode.button_pressed = true
-	mode.toggled.connect(func(value):
-		map_view.political = value
-		map_view._rebuild_overlays()
-		map_view._update_camera())
+	mode.toggled.connect(
+		func(value):
+			map_view.political = value
+			map_view._rebuild_overlays()
+			map_view._update_camera()
+	)
 	header.add_child(mode)
 	close_button = Button.new()
 	close_button.text = "×"
 	close_button.tooltip_text = "Close the strategic map"
 	close_button.custom_minimum_size = Vector2(34, 26)
-	close_button.pressed.connect(func():
-		visible = false
-		closed.emit())
+	close_button.pressed.connect(
+		func():
+			visible = false
+			closed.emit()
+	)
 	header.add_child(close_button)
 	map_view = HexMap.new()
 	map_view.political = true
@@ -108,6 +115,7 @@ func _ready() -> void:
 	_layout()
 	visible = false
 
+
 func _panel_style() -> StyleBoxFlat:
 	var style := StyleBoxFlat.new()
 	style.bg_color = Color(0.055, 0.075, 0.095, 0.97)
@@ -120,21 +128,27 @@ func _panel_style() -> StyleBoxFlat:
 	style.content_margin_bottom = 2
 	return style
 
+
 func set_world(value: RefCounted) -> void:
 	world = value
 	if value == null:
 		map_view.clear_world()
 		return
 	map_view.set_world(value)
-	if not manifest.is_empty(): map_view.accept_manifest(manifest, asset_dir)
+	if not manifest.is_empty():
+		map_view.accept_manifest(manifest, asset_dir)
+
 
 func accept_manifest(data: Dictionary, directory: String) -> String:
 	manifest = data
 	asset_dir = directory
-	if world == null: return ""
+	if world == null:
+		return ""
 	var error: String = map_view.accept_manifest(data, directory)
-	if not error.is_empty(): return error
+	if not error.is_empty():
+		return error
 	return ""
+
 
 func _select(coord: Vector2i) -> void:
 	selected = coord
@@ -149,23 +163,42 @@ func _select(coord: Vector2i) -> void:
 		for other: Dictionary in world.hexes.values():
 			if int(other.regime) == owner and other.visibility != "unknown":
 				owned += 1
-				if other.get("is_city", false): cities += 1
-		for stack: Array in world.units.values(): formations += stack.size()
+				if other.get("is_city", false):
+					cities += 1
+		for stack: Array in world.units.values():
+			formations += stack.size()
 		var where := str(hex.get("location", ""))
-		if where.is_empty(): where = "open hex"
+		if where.is_empty():
+			where = "open hex"
 		var visibility := str(hex.visibility).capitalize()
-		detail.text = "%s (%d,%d) · %s · %s\n%s · %d hexes · %d cities · %d formations · %d contacts" % [
-			where, coord.x, coord.y, world.terrain_name(hex), visibility,
-			world.regime_name(owner) if owner >= 0 else "Unclaimed", owned, cities, formations, world.contacts.size()]
+		detail.text = (
+			"%s (%d,%d) · %s · %s\n%s · %d hexes · %d cities · %d formations · %d contacts"
+			% [
+				where,
+				coord.x,
+				coord.y,
+				world.terrain_name(hex),
+				visibility,
+				world.regime_name(owner) if owner >= 0 else "Unclaimed",
+				owned,
+				cities,
+				formations,
+				world.contacts.size()
+			]
+		)
 		tooltip_text = detail.text
 	camera_requested.emit(coord)
+
 
 func open() -> void:
 	visible = true
 	_layout()
 	# The info strip changes the map height; frame after the container has laid out.
-	if world != null: map_view.call_deferred("frame_map")
-	if selected != Vector2i(-1, -1): _select(selected)
+	if world != null:
+		map_view.call_deferred("frame_map")
+	if selected != Vector2i(-1, -1):
+		_select(selected)
+
 
 func _layout() -> void:
 	panel.position.x = clampf(panel.position.x, 0, maxf(0, size.x - panel.size.x))
@@ -174,29 +207,46 @@ func _layout() -> void:
 	resize_grip.position = panel.position + panel.size - grip
 	resize_grip.size = grip
 
+
 func _header_input(event: InputEvent) -> void:
 	if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT:
 		dragging = event.pressed
-		if dragging: raise_window()
+		if dragging:
+			raise_window()
 	elif event is InputEventMouseMotion and dragging:
 		panel.position += event.relative
 		_layout()
 		get_viewport().set_input_as_handled()
 
+
 func _grip_input(event: InputEvent) -> void:
 	if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT:
 		resizing = event.pressed
-		if resizing: raise_window()
+		if resizing:
+			raise_window()
 	elif event is InputEventMouseMotion and resizing:
 		panel.size = Vector2(
-			clampf(panel.size.x + event.relative.x, MIN_SIZE.x, maxf(MIN_SIZE.x, size.x - panel.position.x)),
-			clampf(panel.size.y + event.relative.y, MIN_SIZE.y, maxf(MIN_SIZE.y, size.y - panel.position.y)))
+			clampf(
+				panel.size.x + event.relative.x,
+				MIN_SIZE.x,
+				maxf(MIN_SIZE.x, size.x - panel.position.x)
+			),
+			clampf(
+				panel.size.y + event.relative.y,
+				MIN_SIZE.y,
+				maxf(MIN_SIZE.y, size.y - panel.position.y)
+			)
+		)
 		_layout()
 		get_viewport().set_input_as_handled()
 
+
 func raise_window() -> void:
 	var parent := get_parent()
-	if parent != null: parent.move_child(self, parent.get_child_count() - 1)
+	if parent != null:
+		parent.move_child(self, parent.get_child_count() - 1)
+
 
 func _notification(what: int) -> void:
-	if what == NOTIFICATION_RESIZED and panel != null: _layout()
+	if what == NOTIFICATION_RESIZED and panel != null:
+		_layout()

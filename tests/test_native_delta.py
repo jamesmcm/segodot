@@ -1,12 +1,13 @@
 """Offline checks for compact map updates and full-snapshot fallback."""
+
 from pathlib import Path
 import shutil
 import subprocess
 import tempfile
 import unittest
 
-ROOT=Path(__file__).resolve().parents[1]
-SOURCE=r'''
+ROOT = Path(__file__).resolve().parents[1]
+SOURCE = r"""
 using System;
 using System.Collections;
 using System.Collections.Generic;
@@ -50,7 +51,7 @@ class DeltaTest {
         Console.WriteLine("Compact world delta checks: PASS");
     }
 }
-'''
+"""
 
 
 class NativeDeltaTests(unittest.TestCase):
@@ -58,13 +59,27 @@ class NativeDeltaTests(unittest.TestCase):
         if not shutil.which("mcs") or not shutil.which("mono"):
             self.skipTest("Requires Mono compiler/runtime")
         with tempfile.TemporaryDirectory() as directory:
-            source=Path(directory)/"DeltaTest.cs";source.write_text(SOURCE)
-            output=Path(directory)/"DeltaTest.exe"
-            subprocess.run(["mcs","-optimize+","-out:"+str(output),str(source),str(ROOT/"bridge/NativeWorldDelta.cs")],
-                           check=True,capture_output=True,text=True)
-            result=subprocess.run(["mono",str(output)],check=True,capture_output=True,text=True)
-            self.assertIn("checks: PASS",result.stdout)
+            source = Path(directory) / "DeltaTest.cs"
+            source.write_text(SOURCE)
+            output = Path(directory) / "DeltaTest.exe"
+            subprocess.run(
+                [
+                    "mcs",
+                    "-optimize+",
+                    "-out:" + str(output),
+                    str(source),
+                    str(ROOT / "bridge/NativeWorldDelta.cs"),
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            result = subprocess.run(
+                ["mono", str(output)], check=True, capture_output=True, text=True
+            )
+            self.assertIn("checks: PASS", result.stdout)
             print(result.stdout.strip())
 
 
-if __name__=="__main__":unittest.main()
+if __name__ == "__main__":
+    unittest.main()

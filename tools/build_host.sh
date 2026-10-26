@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Build the experimental Mono library host. Proprietary game assemblies are referenced from the
+# Build the Mono library host. Proprietary game assemblies are referenced from the
 # user's installation and are never copied into source control.
 set -euo pipefail
 repo_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 # Operate only on a staged/copied game directory; never write into the Steam installation.
-game_dir="${SHADOW_EMPIRE_DIR:-$repo_dir/.local/development/game}"
+game_dir="${SHADOW_EMPIRE_DIR:-$repo_dir/.local/game}"
 [ -f "$game_dir/ShadowEmpire.exe" ] || {
     echo "No staged game copy at $game_dir." >&2
     echo "Run 'python tools/launch.py --prepare-only' first, or set SHADOW_EMPIRE_DIR to a copy." >&2
@@ -18,9 +18,9 @@ for installed in "$HOME/.steam/steam/steamapps/common/Shadow Empire" "$HOME/.loc
     fi
 done
 harmony="$repo_dir/seharmony/0Harmony.dll"
-[ -f "$game_dir/0Harmony.dll" ] && harmony="$game_dir/0Harmony.dll"
+[ -f "$harmony" ] || harmony="$game_dir/0Harmony.dll"
 [ -f "$game_dir/ShadowEmpire.exe" ] || { echo "Missing $game_dir/ShadowEmpire.exe" >&2; exit 1; }
-[ -f "$harmony" ] || { echo "Missing Harmony (seharmony/0Harmony.dll or game dir)" >&2; exit 1; }
+[ -f "$harmony" ] || { echo "Run 'python3 tools/bootstrap.py' to install Harmony first." >&2; exit 1; }
 mkdir -p "$repo_dir/host/bin"
 mcs -sdk:4.8 -target:exe -optimize+ -out:"$repo_dir/host/bin/Segodot.Host.exe" \
     -r:"$game_dir/ShadowEmpire.exe" -r:"$harmony" \

@@ -3,6 +3,7 @@
 
 Run: python tests/test_bridge_live.py --connection .local/connection.json
 """
+
 import argparse
 import json
 from pathlib import Path
@@ -33,7 +34,9 @@ class LiveBridgeTests(unittest.TestCase):
         return sock, stream, json.loads(stream.readline(MAX_RESPONSE))
 
     def hello(self, **overrides):
-        return dict(id=1, command="hello", token=self.config["token"], protocol=1, **overrides)
+        return dict(
+            id=1, command="hello", token=self.config["token"], protocol=1, **overrides
+        )
 
     def test_authentication_and_version(self):
         hello = self.hello()
@@ -48,7 +51,9 @@ class LiveBridgeTests(unittest.TestCase):
     def test_summary_and_snapshot_consistency(self):
         with BridgeClient(CONNECTION) as client:
             summary = client.request("get_world_summary")
-            self.assertTrue(summary["ready"], "Enter a human turn before running integration checks")
+            self.assertTrue(
+                summary["ready"], "Enter a human turn before running integration checks"
+            )
             snapshot = client.request("get_snapshot", map=0)
             world = snapshot["map"]
             self.assertEqual(len(snapshot["hexes"]), world["width"] * world["height"])
@@ -59,7 +64,9 @@ class LiveBridgeTests(unittest.TestCase):
             for hex_ in snapshot["hexes"]:
                 self.assertIn(hex_["visibility"], ("visible", "remembered", "unknown"))
                 if hex_["visibility"] != "visible":
-                    self.assertFalse({"location", "name", "roads", "rivers"} & hex_.keys())
+                    self.assertFalse(
+                        {"location", "name", "roads", "rivers"} & hex_.keys()
+                    )
                 if hex_["visibility"] == "unknown":
                     self.assertEqual(hex_["terrain"], -1)
                     self.assertEqual(hex_["regime"], -1)
@@ -69,13 +76,22 @@ class LiveBridgeTests(unittest.TestCase):
                 self.assertTrue(0 <= unit["y"] < world["height"])
             unit = snapshot["units"][0]
             details = client.request("get_hex_details", map=0, x=unit["x"], y=unit["y"])
-            hex_ = next(h for h in snapshot["hexes"] if (h["x"], h["y"]) == (unit["x"], unit["y"]))
+            hex_ = next(
+                h
+                for h in snapshot["hexes"]
+                if (h["x"], h["y"]) == (unit["x"], unit["y"])
+            )
             self.assertEqual(hex_, details["hex"])
             self.assertIn(unit, details["units"])
 
     def test_bounds_and_unimplemented_actions(self):
         with BridgeClient(CONNECTION) as client:
-            for args in (dict(map=-1), dict(map=99999), dict(map=0, x=-1, y=0), dict(map=0, x=0.5, y=0)):
+            for args in (
+                dict(map=-1),
+                dict(map=99999),
+                dict(map=0, x=-1, y=0),
+                dict(map=0, x=0.5, y=0),
+            ):
                 with self.assertRaisesRegex(RuntimeError, "invalid_argument"):
                     client.request("get_hex_details", **args)
             with self.assertRaisesRegex(RuntimeError, "unknown_command"):
@@ -105,7 +121,10 @@ class LiveBridgeTests(unittest.TestCase):
                 self.assertNotIn("..", Path(path).parts)
             feed = client.request("get_live_reports")
             self.assertLessEqual(len(feed["reports"]), feed["retained_limit"])
-            self.assertEqual([r["sequence"] for r in feed["reports"]], sorted({r["sequence"] for r in feed["reports"]}))
+            self.assertEqual(
+                [r["sequence"] for r in feed["reports"]],
+                sorted({r["sequence"] for r in feed["reports"]}),
+            )
             for report in feed["reports"]:
                 self.assertEqual(report["observer"], feed["observer"])
                 # Raw battle steps contain concealed individuals; the native summary must not
@@ -113,12 +132,21 @@ class LiveBridgeTests(unittest.TestCase):
                 self.assertNotIn("steps", report)
                 for loss in report["losses"]:
                     if loss["known"]:
-                        self.assertEqual(loss["start"], loss["dead"] + loss["surviving"])
+                        self.assertEqual(
+                            loss["start"], loss["dead"] + loss["surviving"]
+                        )
                     else:
-                        self.assertEqual((loss["start"], loss["dead"], loss["surviving"]), (-1, -1, -1))
-            empty = client.request("get_live_reports", epoch=feed["epoch"], after=feed["latest"])
+                        self.assertEqual(
+                            (loss["start"], loss["dead"], loss["surviving"]),
+                            (-1, -1, -1),
+                        )
+            empty = client.request(
+                "get_live_reports", epoch=feed["epoch"], after=feed["latest"]
+            )
             self.assertEqual(empty["reports"], [])
-            replay = client.request("get_live_reports", epoch="expired", after=feed["latest"])
+            replay = client.request(
+                "get_live_reports", epoch="expired", after=feed["latest"]
+            )
             self.assertEqual(feed, replay)
         _, _, response = self.raw(dict(id=1, command="get_live_reports"))
         self.assertEqual(response["error"]["code"], "unauthorized")
@@ -131,9 +159,12 @@ class LiveBridgeTests(unittest.TestCase):
         stream.write(b'summary"}\n')
         stream.flush()
         self.assertEqual(json.loads(stream.readline(MAX_RESPONSE))["id"], 2)
-        stream.write(b'{broken-json}\n')
+        stream.write(b"{broken-json}\n")
         stream.flush()
-        self.assertEqual(json.loads(stream.readline(MAX_RESPONSE))["error"]["code"], "invalid_request")
+        self.assertEqual(
+            json.loads(stream.readline(MAX_RESPONSE))["error"]["code"],
+            "invalid_request",
+        )
         stream.write(b'{"id":3,"command":"get_world_summary"}\n')
         stream.flush()
         self.assertEqual(json.loads(stream.readline(MAX_RESPONSE))["id"], 3)

@@ -7,13 +7,17 @@ var fields: Dictionary = {}
 var descriptor: Dictionary = {}
 var runtime_dir := ""
 
+
 func present(data: Dictionary) -> void:
 	if not data.get("active", false):
-		if is_instance_valid(window): window.queue_free()
+		if is_instance_valid(window):
+			window.queue_free()
 		dialog_id = ""
 		return
-	if data.get("dialog_id", "") == dialog_id: return
-	if is_instance_valid(window): window.queue_free()
+	if data.get("dialog_id", "") == dialog_id:
+		return
+	if is_instance_valid(window):
+		window.queue_free()
 	descriptor = data
 	dialog_id = str(data.dialog_id)
 	fields.clear()
@@ -21,17 +25,29 @@ func present(data: Dictionary) -> void:
 		var picker := FileDialog.new()
 		picker.title = str(data.get("title", "Shadow Empire"))
 		picker.access = FileDialog.ACCESS_FILESYSTEM
-		picker.file_mode = FileDialog.FILE_MODE_SAVE_FILE if data.get("save", false) else FileDialog.FILE_MODE_OPEN_FILE
+		picker.file_mode = (
+			FileDialog.FILE_MODE_SAVE_FILE
+			if data.get("save", false)
+			else FileDialog.FILE_MODE_OPEN_FILE
+		)
 		var filters: Array = str(data.get("filter", "")).split("|")
-		for i in range(0, filters.size() - 1, 2): picker.add_filter(str(filters[i + 1]), str(filters[i]))
+		for i in range(0, filters.size() - 1, 2):
+			picker.add_filter(str(filters[i + 1]), str(filters[i]))
 		var directory := str(data.get("directory", "")).replace("\\", "/")
-		if directory.begins_with("Z:"): directory = directory.substr(2)
-		elif directory.begins_with("C:"): directory = runtime_dir.path_join("compatdata/pfx/drive_c").path_join(directory.substr(3))
-		if DirAccess.dir_exists_absolute(directory): picker.current_dir = directory
+		if directory.begins_with("Z:"):
+			directory = directory.substr(2)
+		elif directory.begins_with("C:"):
+			directory = runtime_dir.path_join("compatdata/pfx/drive_c").path_join(
+				directory.substr(3)
+			)
+		if DirAccess.dir_exists_absolute(directory):
+			picker.current_dir = directory
 		picker.current_file = str(data.get("filename", "")).replace("\\", "/").get_file()
 		add_child(picker)
 		window = picker
-		picker.file_selected.connect(func(path): action.emit({"dialog_id": dialog_id, "button": "1", "text": path}))
+		picker.file_selected.connect(
+			func(path): action.emit({"dialog_id": dialog_id, "button": "1", "text": path})
+		)
 		picker.canceled.connect(func(): action.emit({"dialog_id": dialog_id, "button": "2"}))
 		picker.popup_centered_ratio(0.8)
 		return
@@ -46,14 +62,17 @@ func present(data: Dictionary) -> void:
 		for line: String in str(data.get("prompt", "")).split("\n"):
 			lines += maxi(1, ceili(line.length() / 65.0))
 		window.min_size = Vector2i(480, 180)
-		window.size = Vector2i(640, clampi(125 + lines * 26 + (50 if data.kind == "input" else 0), 180, 700))
+		window.size = Vector2i(
+			640, clampi(125 + lines * 26 + (50 if data.kind == "input" else 0), 180, 700)
+		)
 		if data.kind == "color":
 			window.min_size = Vector2i(520, 520)
 			window.size = Vector2i(620, 610)
 	add_child(window)
 	var margin := MarginContainer.new()
 	margin.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	for side: String in ["left", "right", "top", "bottom"]: margin.add_theme_constant_override("margin_" + side, 18)
+	for side: String in ["left", "right", "top", "bottom"]:
+		margin.add_theme_constant_override("margin_" + side, 18)
 	window.add_child(margin)
 	var column := VBoxContainer.new()
 	column.add_theme_constant_override("separation", 12)
@@ -70,10 +89,12 @@ func present(data: Dictionary) -> void:
 	column.add_child(buttons)
 	if data.get("kind") in ["message", "input", "choice", "color"]:
 		var prompt := str(data.get("prompt", ""))
-		if not prompt.is_empty(): _label(contents, prompt)
+		if not prompt.is_empty():
+			_label(contents, prompt)
 		if data.kind == "choice":
 			var choice := OptionButton.new()
-			for entry: Dictionary in data.get("choices", []): choice.add_item(str(entry.text), int(entry.id))
+			for entry: Dictionary in data.get("choices", []):
+				choice.add_item(str(entry.text), int(entry.id))
 			choice.disabled = choice.item_count == 0
 			contents.add_child(choice)
 			fields["choice"] = choice
@@ -89,7 +110,11 @@ func present(data: Dictionary) -> void:
 		if data.kind == "color":
 			var picker := ColorPicker.new()
 			var rgb: Array = data.get("color", [255, 255, 255])
-			picker.color = Color8(clampi(int(rgb[0]), 0, 255), clampi(int(rgb[1]), 0, 255), clampi(int(rgb[2]), 0, 255))
+			picker.color = Color8(
+				clampi(int(rgb[0]), 0, 255),
+				clampi(int(rgb[1]), 0, 255),
+				clampi(int(rgb[2]), 0, 255)
+			)
 			picker.edit_alpha = false
 			picker.presets_visible = true
 			picker.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -108,7 +133,12 @@ func present(data: Dictionary) -> void:
 					_label(contents, str(entry.text))
 					continue
 				"button":
-					_button(buttons, str(entry.text).replace("&", ""), str(entry.id), entry.get("enabled", true))
+					_button(
+						buttons,
+						str(entry.text).replace("&", ""),
+						str(entry.id),
+						entry.get("enabled", true)
+					)
 					continue
 				"text":
 					var text := TextEdit.new()
@@ -119,7 +149,8 @@ func present(data: Dictionary) -> void:
 					control = text
 				"choice":
 					var choice := OptionButton.new()
-					for option: String in entry.get("items", []): choice.add_item(option)
+					for option: String in entry.get("items", []):
+						choice.add_item(option)
 					choice.select(int(entry.get("selected", -1)))
 					choice.disabled = not entry.get("enabled", true)
 					control = choice
@@ -136,16 +167,20 @@ func present(data: Dictionary) -> void:
 					number.value = float(entry.get("value", 0))
 					number.editable = entry.get("enabled", true)
 					control = number
-				_: continue
+				_:
+					continue
 			control.add_theme_font_size_override("font_size", 18)
 			contents.add_child(control)
 			fields[str(entry.id)] = control
-	window.window_input.connect(func(event):
-		if event is InputEventKey and event.pressed and event.keycode == KEY_ESCAPE:
-			_close_requested()
-			window.set_input_as_handled())
+	window.window_input.connect(
+		func(event):
+			if event is InputEventKey and event.pressed and event.keycode == KEY_ESCAPE:
+				_close_requested()
+				window.set_input_as_handled()
+	)
 	window.close_requested.connect(_close_requested)
 	window.popup_centered()
+
 
 func _label(parent: Node, text: String) -> void:
 	var label := RichTextLabel.new()
@@ -156,6 +191,7 @@ func _label(parent: Node, text: String) -> void:
 	label.custom_minimum_size.x = 430
 	parent.add_child(label)
 
+
 func _button(parent: Node, title: String, id: String, enabled: bool = true) -> Button:
 	var button := Button.new()
 	button.text = title
@@ -165,29 +201,41 @@ func _button(parent: Node, title: String, id: String, enabled: bool = true) -> B
 	parent.add_child(button)
 	return button
 
+
 func _submit(button: String) -> void:
 	var args := {"dialog_id": dialog_id, "button": button}
-	if descriptor.get("kind") == "input": args["text"] = fields.text.text
+	if descriptor.get("kind") == "input":
+		args["text"] = fields.text.text
 	if descriptor.get("kind") == "choice" and fields.choice.selected >= 0:
 		args["text"] = str(fields.choice.get_selected_id())
 	if descriptor.get("kind") == "color" and fields.has("color"):
 		var chosen: Color = fields.color.color
-		args["text"] = "#%02x%02x%02x" % [roundi(chosen.r * 255.0), roundi(chosen.g * 255.0), roundi(chosen.b * 255.0)]
+		args["text"] = (
+			"#%02x%02x%02x"
+			% [roundi(chosen.r * 255.0), roundi(chosen.g * 255.0), roundi(chosen.b * 255.0)]
+		)
 	var values := {}
 	for id: String in fields:
 		var field: Control = fields[id]
-		if field is TextEdit or field is LineEdit: values[id] = field.text
-		elif field is OptionButton: values[id] = field.selected
-		elif field is CheckBox: values[id] = field.button_pressed
-		elif field is SpinBox: values[id] = field.value
+		if field is TextEdit or field is LineEdit:
+			values[id] = field.text
+		elif field is OptionButton:
+			values[id] = field.selected
+		elif field is CheckBox:
+			values[id] = field.button_pressed
+		elif field is SpinBox:
+			values[id] = field.value
 	args["values"] = values
 	action.emit(args)
 
+
 func _close_requested() -> void:
-	if descriptor.get("kind") == "form": _submit("close")
+	if descriptor.get("kind") == "form":
+		_submit("close")
 	else:
 		var fallback := "1"
 		for button: Dictionary in descriptor.get("buttons", []):
 			fallback = str(button.id)
-			if fallback == "2": break
+			if fallback == "2":
+				break
 		_submit(fallback)

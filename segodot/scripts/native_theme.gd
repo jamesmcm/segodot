@@ -1,5 +1,4 @@
-@static_unload
-extends RefCounted
+@static_unload extends RefCounted
 ## Godot theme built from the installed game's fonts and UI palette.
 ## The original interface is bitmap/text art; native widgets use the same typefaces,
 ## dark-metal surfaces and brass trim so lists, tables and sliders do not look foreign.
@@ -17,9 +16,11 @@ const ACCENT := Color("d8bd7a")
 
 static var font_cache: Dictionary = {}
 
+
 static func font_for(directory: String, bold := false, italic := false) -> Font:
 	var key := directory + ":" + str(bold) + ":" + str(italic)
-	if font_cache.has(key): return font_cache[key]
+	if font_cache.has(key):
+		return font_cache[key]
 	var files: Array[String] = []
 	var candidates := {
 		"false:false": ["ARIALN.TTF", "arialn.ttf", "FreeSans.ttf"],
@@ -30,7 +31,8 @@ static func font_for(directory: String, bold := false, italic := false) -> Font:
 	files.assign(candidates[str(bold) + ":" + str(italic)])
 	for name: String in files:
 		var path := directory.path_join(name)
-		if not FileAccess.file_exists(path): continue
+		if not FileAccess.file_exists(path):
+			continue
 		var font := FontFile.new()
 		if font.load_dynamic_font(path) == OK:
 			font.antialiasing = TextServer.FONT_ANTIALIASING_GRAY
@@ -39,6 +41,7 @@ static func font_for(directory: String, bold := false, italic := false) -> Font:
 	var fallback: Font = ThemeDB.fallback_font
 	font_cache[key] = fallback
 	return fallback
+
 
 static func build(asset_dir: String) -> Theme:
 	var directory := asset_dir.get_base_dir().path_join("fonts")

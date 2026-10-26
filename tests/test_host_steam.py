@@ -1,4 +1,5 @@
 """A missing Steam session must not prevent the base game from starting."""
+
 from pathlib import Path
 import shutil
 import subprocess
@@ -7,7 +8,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 
-SOURCE = r'''
+SOURCE = r"""
 using System;
 namespace WindowsApplication1 {
  public class GameClass {
@@ -26,27 +27,43 @@ class SteamTest {
   Console.WriteLine("Base game startup: PASS");
  }
 }
-'''
+"""
 
 
 class HostSteamTests(unittest.TestCase):
     def test_failed_init_continues_without_granting_dlc(self):
-        if not all(shutil.which(name) for name in ('cc','mcs','mono')):
-            self.skipTest('Requires C compiler and Mono')
+        if not all(shutil.which(name) for name in ("cc", "mcs", "mono")):
+            self.skipTest("Requires C compiler and Mono")
         with tempfile.TemporaryDirectory() as directory:
-            root=Path(directory)
-            source=root/'SteamTest.cs'
+            root = Path(directory)
+            source = root / "SteamTest.cs"
             source.write_text(SOURCE)
-            native=root/'steam.c'
-            native.write_text('unsigned char SteamAPI_Init(void) { return 0; }\n')
-            library=root/'libsteam_test.so'
-            subprocess.run(['cc','-shared','-fPIC',str(native),'-o',str(library)],check=True,capture_output=True)
-            exe=root/'SteamTest.exe'
-            subprocess.run(['mcs','-out:'+str(exe),str(source),str(ROOT/'host/HostSteam.cs')],check=True,capture_output=True)
-            for path in (str(library),''):
-                result=subprocess.run(['mono',str(exe),path],check=True,capture_output=True,text=True)
-                self.assertIn('Base game startup: PASS',result.stdout)
-                self.assertIn('DLC remains disabled',result.stdout)
+            native = root / "steam.c"
+            native.write_text("unsigned char SteamAPI_Init(void) { return 0; }\n")
+            library = root / "libsteam_test.so"
+            subprocess.run(
+                ["cc", "-shared", "-fPIC", str(native), "-o", str(library)],
+                check=True,
+                capture_output=True,
+            )
+            exe = root / "SteamTest.exe"
+            subprocess.run(
+                [
+                    "mcs",
+                    "-out:" + str(exe),
+                    str(source),
+                    str(ROOT / "host/HostSteam.cs"),
+                ],
+                check=True,
+                capture_output=True,
+            )
+            for path in (str(library), ""):
+                result = subprocess.run(
+                    ["mono", str(exe), path], check=True, capture_output=True, text=True
+                )
+                self.assertIn("Base game startup: PASS", result.stdout)
+                self.assertIn("DLC remains disabled", result.stdout)
 
 
-if __name__=='__main__':unittest.main()
+if __name__ == "__main__":
+    unittest.main()

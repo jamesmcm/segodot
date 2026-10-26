@@ -1,52 +1,112 @@
-# Shadow Empire Linux frontend
+# SEGodot
 
-Godot frontend for the original Shadow Empire simulation. The default backend loads the game's assembly directly under Linux Mono, without launching the original executable, Wine, a game window, or an engine X server. Godot and the Mono host remain separate processes because they use different runtimes.
+A Godot frontend for **Shadow Empire** on Linux. The installed game's simulation
+runs under Mono; Godot presents the map, interface, dialogs and audio. The default
+backend runs without Wine, a separate game window, or Godot .NET.
 
-The default interface draws the original screen layout in Godot: resource bar, left and right sidebars, unit/order strip, dialogs, management screens and the main map. Panels keep their original coordinates, source textures, installed fonts and hit regions; the Godot map replaces the GDI map. Camera navigation, hover path previews and music playback stay in the frontend. Original controllers validate orders and run the simulation through semantic actions. Ordinary map/UI presentation uses Godot; unit counters share a cached atlas composed by the original renderer, and cinematic screens retain an explicit composed-frame fallback. `--compatibility-ui` explicitly restores the original bitmap interface.
+**Initial preview: 0.1.0-alpha.1.** New games and existing saves are supported, with
+remaining visual and screen compatibility work. This is an unofficial project;
+you need your own installed copy of Shadow Empire. Project code is [MIT licensed](LICENSE).
 
-This is a substantial rendering migration, with remaining compatibility work: the assembly still allocates bitmap-backed layout objects, measures fonts with System.Drawing, and initializes its original asset caches. libgdiplus remains required. Advanced historical combat replay, every specialized widget and exact visual parity have not been fully ported. See [NON_HYBRID.md](NON_HYBRID.md) and [TO_FIX_2026-10-23.md](TO_FIX_2026-10-23.md).
+## Requirements
 
-## Run
+| Dependency | Details |
+| --- | --- |
+| Linux x86-64 | Current development and live validation platform. |
+| Shadow Empire | Steam build **1.32d**, assembly `1.0.9669.24910`. The launcher rejects other executables. |
+| Godot | Standard **4.4+** build, `godot` on PATH. Tested with 4.4 and 4.7.2. |
+| Python | **3.11+**, available as `python3`. No Python packages needed to launch. |
+| Mono | `mono`, `mcs`, and the .NET Framework **4.8 API** reference assemblies. Install your distribution's full Mono development package. |
+| Native libraries | `libgdiplus` and fontconfig (`fc-match`). |
+| Visual Basic runtime | An implementation of `Microsoft.VisualBasic.dll`. Discovered in installed Steam Proton files, or supplied with `--vb-runtime PATH`. Mono's `*-api` reference DLL cannot run the game. |
+| Harmony | Installed by the setup command below. No game files are downloaded. |
 
-Requirements: Linux, Godot 4.3+ (tested with 4.7.2), Python 3.11+, Mono `mcs` with .NET Framework 4.8 reference assemblies, libgdiplus/fontconfig, an installed Steam copy of Shadow Empire, Harmony in `seharmony/`, and an implementation of Microsoft.VisualBasic.dll. The host discovers the VB runtime from installed Proton Wine-Mono files; it does not run Proton. Optional matching Windows fonts are read from an existing prefix. Xvfb and a working Proton prefix are needed for the original-game comparison backend.
+Installing Proton through Steam is one way to obtain the Visual Basic runtime;
+the default frontend does **not** launch Proton or require a configured Wine prefix.
+The optional comparison backend additionally needs Proton, an initialized game
+prefix and Xvfb. Private-display rendering tests also need Xvfb.
 
-Steam DLC detection uses a user-installed native `libsteam_api.so`, discovered from installed native Steam games or supplied with `--steam-api PATH`. It queries actual ownership; if Steam is not running or initialization is unavailable, the base game still launches with DLC disabled. Start Steam before launching to enable owned DLC; DLC-dependent saves retain the original ownership checks. No Steam library or proprietary game files are distributed here.
+## Install and launch
+
+Download and extract the source release, or clone this repository. Run these
+commands from the extracted repository directory:
 
 ```bash
-python tools/launch.py --save "/path/to/save.se1"
+# Download the pinned, checksum-verified Harmony dependency.
+python3 tools/bootstrap.py
+
+# Check installed dependencies and the supported game executable.
+python3 tools/check_environment.py
+
+# Build automatically and open the welcome menu.
+python3 tools/launch.py
 ```
 
-Godot opens on your current desktop; the library host runs with DISPLAY and WAYLAND_DISPLAY unset. The save is copied and loaded automatically. Without `--save`, use the native **Load…** toolbar button or the translated main menu. You do not need to interact with a separate Windows game window.
-
-You can also start the Godot project directly:
+For a different Steam library, provide the game directory to both commands:
 
 ```bash
-godot --path segodot
+python3 tools/check_environment.py --game-dir "/mnt/games/steamapps/common/Shadow Empire"
+python3 tools/launch.py --game-dir "/mnt/games/steamapps/common/Shadow Empire"
 ```
 
-It connects to an existing session or starts its own background engine. Closing Godot stops an engine it started; a reused session remains owned by its original launcher. Launching from the Godot editor works the same way. The project uses GDScript; the injected bridge uses C#. Godot .NET is not required.
+The selected game path is saved for subsequent launches. The first launch copies
+the game into `.local/game/` and builds the host there; allow disk space for a full
+copy. Subsequent launches reuse it. Run `python3 tools/launch.py --help` for all options.
 
-The first start stages the installation in ignored `.local/` storage. Library mode does not stage a Proton prefix; `--engine proton` also stages a prefix. Subsequent starts reuse the copies. Steam updates do **not** automatically update the staged game. The bridge is gated to the inspected 1.32d executable, assembly `1.0.9669.24910`, with an exact SHA-256 check.
+To load a save directly:
 
 ```bash
-# Original-game oracle: explicit Proton backend on the current X session.
-python tools/launch.py --engine proton --current-display --save "/path/to/save.se1"
-
-# Automated/vision testing: Godot on a private X display; library host needs none.
-python tools/launch.py --private-display --save "/path/to/save.se1"
-
-# Independent test runtime and port; gameplay input disabled.
-python tools/launch.py --private-display --runtime-dir .local/testing --port 19785 \
-  --read-only --save "/path/to/save.se1"
-
-# Explicit original bitmap interface for comparison and unported workflows.
-python tools/launch.py --compatibility-ui --save "/path/to/save.se1"
+python3 tools/launch.py --save "/path/to/your-save.se1"
 ```
 
-Defaults use `~/.steam/steam/steamapps/common/Shadow Empire` and `steamapps/compatdata/1154840`. Override with `--game-dir`, `--prefix` (compatdata containing `pfx/`), `--proton`, `--steam-dir`, or `--port`. `SHADOW_EMPIRE_DIR` also overrides the source installation. `--prepare-only` stages/builds without running apps; `--game-only` starts just the supervised engine and bridge. For a different runtime in Godot, pass `-- --connection /absolute/path/to/connection.json`.
+You can also use **LOAD SAVED GAME** in the welcome menu. The original loader can
+rewrite saves, so SEGodot loads a private copy. New saves and autosaves default to
+`~/.segodot/saves/`; an explicit Save writes to the path you select.
 
+Start Steam before launching for owned DLC. Native DLC detection needs an installed
+64-bit `libsteam_api.so`, discovered from native Steam games or supplied with
+`--steam-api PATH`. If Steam initialization is unavailable, the base game starts
+with DLC disabled. DLC-dependent saves retain the original ownership checks.
 
-Launcher and native UI preferences are saved as TOML in `~/.segodot/settings.toml`. Use `--config PATH` for an isolated profile. `--game-dir`, `--save-dir`, and `--terrain-mod-dir` override and persist the corresponding paths. A Proton prefix is optional for the native host; it can supply matching fonts, and is required only for the original-game oracle.
+Close the game window or press **Ctrl+C** in the launcher terminal to exit. The
+launcher stops the engine and any private display that it owns.
+
+## Start a new game
+
+1. Select **START NEW GAME**, then choose the planetary class, history and generation settings.
+2. Continue through generation. **Detailed** lets you inspect each stage; the original generation options and reroll controls remain available.
+3. Use **Preview map…**, **MINI**, or **F8** to inspect the planet. The map stays hidden behind the open setup panel. The bottom **RANDOM** tab closes setup to the read-only map page; the top **RANDOM** tab reopens it.
+4. Select **START GAME**, customize your regime, flag and leader title, then make the story choices and advance through the opening briefings.
+5. Select **START TURN** when prompted and continue into play.
+
+Previews follow the original shroud setting. **Complete after Colonization** reveals
+early generation terrain and hides it after colonization; **Know map** permits a
+terrain preview. An unrevealed planet displays **Shrouded Map**. Progress messages
+remain visible during generation and initial-turn preparation.
+
+## Controls
+
+| Action | Control |
+| --- | --- |
+| Select a hex or supply an order target | Left click |
+| Pan | Arrow keys; middle/right drag |
+| Zoom | Mouse wheel or **+ / −** |
+| Move / attack | Select a formation, then **M / A** |
+| Cancel an order / return to map | **Esc** |
+| Management / Vidcom | **N / V** |
+| Strategic overview | **F4**; **Esc** closes it |
+| Minimap / generation preview | **F8** or **Ctrl+M** |
+| Save | **Ctrl+S** or the original Save control |
+| Preferences | **PREFS → SEGODOT** for frontend settings |
+
+The strategic overview's **Filters…** button opens the original thematic controls.
+Map layers, formation counters, logistics overlays and enemy contacts follow the
+engine's visibility rules. Original shortcuts are forwarded unless they control a
+local Godot overlay. Enabling **WASD map panning** moves Attack to **X**.
+
+## Settings and alternate modes
+
+Preferences are stored in `~/.segodot/settings.toml`:
 
 ```toml
 [paths]
@@ -60,125 +120,59 @@ terrain_icons = false
 wasd_pan = false
 ```
 
-**PREFS → SEGODOT** contains UI scale (75–200%, fitted to the window), the DasTactic terrain toggle, paths, and **Quit to desktop**. The pane scrolls vertically within the original preferences window. Terrain changes apply immediately using the mod's `GraphicsAlt` files; no installed assets are overwritten. Path changes apply on the next launch. UI scale reflows the menu and idle map layout, preserving open decisions and their edited values. Main-map zoom stops at one world width.
-
-Composite decision pages use a Godot scroll viewport, original slider artwork, and individual original button/flag handlers. Zone Orders is checked through governor request, next-turn receipt, native pointer input and original confirmation. Operational-logistics colouring combines with regime colouring; zone borders and special settlement/location sprites come from original map metadata.
-
-The new-game setup screen keeps the map hidden behind the setup panel. Its bottom **RANDOM**
-tab closes the panel to show the read-only map page; the top **RANDOM** tab reopens setup.
-**Preview map…** (or **MINI / F8**) opens a separate preview. Both views respect the original
-shroud setting: before turn one, an unrevealed planet displays **Shrouded Map**. Revealed-map
-settings allow the terrain preview; fog of war continues to govern unit visibility.
-**Complete after Colonization** shows the early terrain stages and hides the map after colonization,
-as in the original. Visible previews include stage statistics and map scenery. Generation and
-initial-turn preparation display the original progress messages while input is blocked.
-On cinematic/fallback pages, native
-document windows (story text, A/B/C choices, customisation) render above the composed scene, and
-a `Continue` control is drawn when the original fallback cannot rasterize it. Regime/leader names,
-flag colours and symbols use the original controllers plus a native Godot colour picker, so the
-customisation page updates its banner and unit colours immediately.
-
-## Controls and fidelity
-
-The main map uses continuous Godot camera movement: **arrows** pan, **wheel or + / −** zoom, and **middle/right drag** pans. The map wraps horizontally at the world seam; terrain, transitions, picking and retained overlays use the same wrapped coordinates. A short right-click invokes the original right-click order mode. Left-click selects a hex or supplies the current order's target. Formation selection, **M** movement and **A** attack use original handlers and their validation/AP costs. The SEGODOT preferences tab has a **WASD map panning** toggle; when enabled W/A/S/D pan and Attack moves to **X**. Other original keys, modifiers, function keys and text prompts are forwarded to the original controllers.
-
-- **Esc** returns to the map/cancels an order; **N** opens management and **V** opens Vidcom. The toolbar exposes loading, saving, management, stratagems, preferences, reports and ending the turn. Native buttons, lists, tables, sliders and checkboxes invoke immutable control IDs validated against the current screen.
-- **F4** opens the nation-coloured strategic map, with borders and visible city/settlement labels. Its Nations toggle switches to terrain emphasis. Drag its header or resize grip; wheel zooms and middle/right drag pans. Clicking centers the main camera. Use **S.MAP** or the floating overview’s **Filters…** button for the original Regimes, Zones and Stats controls, rendered natively with their original selection and thematic overlays.
-- **F8 / Ctrl+M** toggles the expanded native minimap. Drag its title to move the window; its × button closes it. Click/left-drag inside the map navigates the camera. It includes terrain, fog, ownership, transport, settlements, formations and detected contacts. Terrain/sprites are cached into a viewport; the camera outline updates independently during navigation.
-- **Ctrl+S / Save…** opens a native file picker and invokes the original save serializer. Loading always copies the selected save before the original loader can rewrite it.
-- Management, research, leaders, blueprints, preferences and stratagem screens reuse the original window layout and painted artwork. Captionless icon buttons, lists, matrices, sliders and checkboxes remain controller-driven. Stratagem cards keep their descriptions and the target regime list selects targets through the original controller. Composed leader/unit portraits and flags are cached once and rendered by Godot. Original modal text, confirmation, choice, colour and file prompts use Godot dialogs.
-- Map-layer controls work natively: **Hide Units**, **Hide Labels**, **Show Hex Grid**, **Show Color**/regime tinting, and the five logistics overlays all update the Godot map. Visible enemy contacts use the original recon-limited counters, including unidentified “?” contacts; ownership borders are drawn from the fog-filtered snapshot.
-- **F4** toggles the native strategic map; **Esc** closes it. **MINI** and **F8** toggle the minimap. The minimap sits above the bottom panel, not over the right-hand controls.
-- Hovering a destination during a movement/group-order shows the original pathfinding preview as arrows in Godot, with the original AP cost in the order bar.
-- **New Blueprint** works through native model-type selection and original creation logic, including the model picker when the filter is All.
-- **Battle reports** retains completed, fog-filtered battle summaries during AI computation. History and visible AI movement playback use the native map, the original observer-filtered history matrices, source counter assets and native playback controls. Static Vidcom pages use captured source artwork where supported; the remaining cinematic/turn-briefing fallback reuses unchanged frames.
-- Music and effects are captured from original `SoundMod` calls and played by Godot from installed assets. Music starts when the original preference is enabled and obeys stop/toggle events across save reloads. Original sound settings and the SEGODOT preferences actions remain connected.
-
-Unit selection retains existing sprites until their replacements arrive, prunes removed/hidden formations immediately and displays the selected unit on top of its stack. Moves transfer only changed counter images; all map views share their GPU uploads. Counter layers stay below dialogs and HUD panels.
-
-Move replies include compact map-field changes when their base snapshot is available. The
-minimap retains its geometry across updates and renders its image when visible or changed.
-Native table parsing and row-copy acceleration speed up management calculations and turn
-processing while retaining the original controllers, scripts, values and save format.
-For an original-table comparison, launch with `SEGODOT_ORIGINAL_TABLES=1 python tools/launch.py`.
-The terrain badge opens a fixed, scrollable modifier table above the bottom panel. Vidcom
-animation frames use the original timers. Strategic-map overlays retain their original draw
-order in compact primitive batches. Repeated script searches and document parsing reuse
-original results; document controls and arrays are copied independently, with picture metadata
-validated before reuse and live data tables parsed afresh. Diagnostic environment switches
-`SEGODOT_ORIGINAL_LITERALS`, `SEGODOT_ORIGINAL_SEARCH`, `SEGODOT_ORIGINAL_DOCUMENTS` and
-`SEGODOT_ORIGINAL_BLITS` (set to `1`) disable the corresponding new optimization paths.
-
-Startup uses the original welcome menu and new-game generation screens. Quit closes both the native frontend and its host. Zone Orders uses retained document identities so background UI refreshes do not invalidate its sliders or Confirm Orders; salary changes retain the original controller's exact integer values.
-
-The native renderer uses source terrain textures/transitions, roads, rivers and the original composed unit counters (silhouette, pips, numbers and AP bars). It retains world-space draw commands in visible chunks; camera movement does not rebuild the world or ask the engine to paint. Original UI fonts are loaded from the installation and text uses the original font/layout metadata, with repeated GDI layout measurements cached. Exact height/coast shading and every original sprite-composition rule remain visual-port work.
-
-`--compatibility-ui` keeps the former full-canvas/shared-memory interface and its original camera controls for comparison. The Proton comparison backend always selects this interface.
-
-## Assembly host and renderer migration
-
-`python tools/launch.py --engine library` is the default. `--engine proton` retains the original Windows application as a comparison oracle. The host calls the assembly's original load, screen, order and turn-processing methods through a windowless dispatcher. Native Godot dialogs replace VB prompts and file pickers. Vidcom indexing, owned DLC detection and the Mono partial-bitmap-lock issue have compatibility fixes.
-
-For host-only diagnostics on a staged copy:
+**PREFS → SEGODOT** adjusts UI scale (75–200%), terrain icons, paths and map panning.
+Terrain mods use their `GraphicsAlt` files without overwriting the installation.
+Path changes apply at the next launch. `--config PATH` selects an independent
+profile; `--game-dir`, `--save-dir` and `--terrain-mod-dir` override saved paths.
 
 ```bash
-bash tools/build_host.sh
-cd .local/development/game
-env -u DISPLAY mono segodot-host.exe --self-test
-env -u DISPLAY mono segodot-host.exe --save /path/to/copy.se1 --hex 35,39
+# Original bitmap interface for comparison or unported screens.
+python3 tools/launch.py --compatibility-ui
+
+# Isolated test session. Use a separate port for concurrent sessions.
+python3 tools/launch.py --runtime-dir .local/testing --port 19785 \
+  --config .local/testing/settings.toml --save-dir .local/testing/saves \
+  --read-only --save "/path/to/copy.se1"
+
+# Original Windows executable under Proton, with the compatibility interface.
+python3 tools/launch.py --engine proton --current-display
 ```
 
-Native mode suppresses original screen composition, map painting, hex rasterization and Graphics drawing after asset initialization. Original paint methods that construct interactive layouts are run with raster drawing/copies suppressed; their semantic commands are presented by Godot. This removes GDI presentation from normal navigation without pretending the simulation/controller assembly has no System.Drawing dependency. The compatibility interface retains the original compositor and corrected sprite-copy routines.
+For the Proton backend, `--prefix` points to a compatdata directory containing
+`pfx/`; `--proton` points to its `proton` executable. Default paths use
+`~/.steam/steam/steamapps/`. Use `--private-display` for unattended rendering on Xvfb,
+`--game-only` for a supervised engine without Godot, or `--prepare-only` to stage and build.
 
-## Saves and session ownership
+## Troubleshooting and limitations
 
-Normal startup and loading use staged game files and copied saves; Proton mode also uses a copied prefix. The original loader **rewrites saves while loading**, so both the native Load save command and intercepted Windows open-file picker copy selected `.se1` files before invoking it. Explicit saving through the game's Save control writes to the location you choose; its default, including autosaves, is `~/.segodot/saves/`.
+| Symptom | What to check |
+| --- | --- |
+| A dependency is missing | Run `python3 tools/check_environment.py`; follow the reported fix. |
+| `Microsoft.VisualBasic.dll` is missing | Install Proton in Steam, or pass `--vb-runtime /path/to/an/implementation/Microsoft.VisualBasic.dll`. |
+| Missing Harmony | Run `python3 tools/bootstrap.py`. For offline installation, use `--archive /path/to/Harmony-Fat.2.4.2.0.zip`. |
+| Unsupported game build | This preview checks the executable's exact version and SHA-256; other versions need an adapter update. |
+| Host exits or connection fails | Read `.local/game-launch.log` and `.local/game/segodot-bridge.log`. |
+| Frontend fails to start | Read `.local/godot-live.log`; check that the standard Godot executable is on PATH. |
+| Another launcher owns the runtime / port | Close its session or choose a different `--runtime-dir` and `--port`. |
+| DLC is unavailable | Start Steam and check the native Steam API library; pass `--steam-api PATH` if needed. |
 
-The authenticated bridge binds only to loopback. Runtime credentials are mode 0600; do not share `connection.json`. Orders require operation IDs and current save/round/player context; native control actions additionally require the displayed screen state identifier (compatibility pointer actions use canvas identifiers). Repeated operations return cached results, and stale actions are rejected. `--read-only` disables gameplay input while retaining loading and canvas reflow.
+Log paths follow `--runtime-dir`. Keep `connection.json` private: it contains the
+local bridge credential. After a Steam update, check compatibility before reusing
+staged files. If the executable changes, the native launcher preserves the previous
+stage as `game.previous-*` and stages the selected installation again.
 
-Closing a launcher-owned Godot window or pressing Ctrl-C stops its Mono host and any owned frontend X server. Proton mode additionally stops its copied-prefix Wine server. `--current-display` borrows the existing X server and preserves it. Session metadata is in `.local/session.json`; logs are `.local/game-launch.log`, `.local/godot-live.log`, and `.local/game/segodot-bridge.log` (or their equivalents under `--runtime-dir`).
+Terrain blending, height/coast shading and some specialized widgets still differ
+from the original renderer. Some cinematic screens use composed original artwork.
+The assembly still uses System.Drawing for layout and cached art, so libgdiplus is
+required. This release is a **source preview**, not a standalone replacement for the game.
 
-## Development and validation
+## Modify or contribute
 
-```bash
-bash tools/build_bridge.sh
-godot --headless --path segodot --editor --import --quit
-godot --headless --path segodot --script res://tests/test_frontend.gd
-godot --headless --path segodot --script res://tests/test_native_frontend.gd
-# Actual shader/pixel validation requires a rendering driver, not Godot's dummy headless renderer:
-xvfb-run -a godot --path segodot --script res://tests/test_terrain_shader.gd
-xvfb-run -a godot --path segodot --script res://tests/test_native_session.gd -- \
-  --managed-engine --connection "$PWD/.local/connection.json"
+Open `segodot/project.godot` in the standard Godot editor, or run
+`godot --path segodot`. The frontend connects to an existing session or starts an
+owned engine through the Python launcher. Set up dependencies first.
 
-# Default native host; --exercise-writes requires a disposable copied save:
-python tests/test_native_live.py --connection .local/connection.json --exercise-writes -v
-python -m unittest discover -s tests -p test_native_numbers.py
-python -m unittest discover -s tests -p test_native_tables.py
-python -m unittest discover -s tests -p test_native_delta.py
-# Fresh disposable menu host (no --save); add --quit-menu to check Quit:
-godot --path segodot --script res://tests/test_native_menu.gd -- \
-  --managed-engine --connection "$PWD/.local/connection.json"
-# Full mouse-driven creation through the first playable turn; requires a fresh disposable menu host:
-xvfb-run -a -s "-screen 0 1920x1080x24" godot --path segodot --script res://tests/test_new_game_flow.gd -- \
-  --managed-engine --connection "$PWD/.local/connection.json"
-# Generated planet setup, then an opening decision on a disposable host:
-xvfb-run -a godot --path segodot --script res://tests/test_native_preview.gd -- \
-  --managed-engine --connection "$PWD/.local/connection.json"
-xvfb-run -a -s "-screen 0 3840x1600x24" godot --path segodot --script res://tests/test_native_start.gd -- \
-  --managed-engine --connection "$PWD/.local/connection.json"
-# Pending Zone Orders on a disposable save; --confirm-orders executes its decision:
-godot --path segodot --script res://tests/test_native_decision.gd -- \
-  --managed-engine --connection "$PWD/.local/connection.json" --confirm-orders
-
-# Original-frame suites: launch an isolated --compatibility-ui host in a human turn:
-python tests/test_bridge_live.py --connection .local/connection.json -v
-python tests/test_workspace_live.py --connection .local/connection.json -v
-# Also exercise selection, operation replay, and stale-action guards on a disposable save:
-python tests/test_workspace_live.py --connection .local/connection.json --exercise-writes -v
-
-python tools/bridge_client.py get_snapshot --output .local/live-snapshot.json
-python tools/benchmark_live.py --connection .local/connection.json --pan-steps 60 --zoom-steps 6
-xvfb-run -a godot --path segodot -- --snapshot "$PWD/.local/live-snapshot.json"
-```
-
-Offline replay is a read-only native map. A small synthetic fixture is in `protocol/examples/snapshot.json`; [protocol/README.md](protocol/README.md) documents the bridge contract. Proprietary code, assets, saves, Harmony binaries, and local analysis are excluded from version control.
+- [Godot project guide](docs/GODOT.md): editable scenes, module responsibilities and extension examples.
+- [Development and testing](docs/DEVELOPMENT.md): formatting, offline tests, live tests and release packaging.
+- [Bridge protocol](protocol/README.md): commands and wire data.
+- [Contributing](CONTRIBUTING.md), [changelog](CHANGELOG.md), and [external-file notices](NOTICE.md).

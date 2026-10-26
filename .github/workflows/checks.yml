@@ -1,0 +1,38 @@
+name: Source checks
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  source:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install development dependencies
+        run: |
+          python -m pip install -r requirements-dev.txt
+          sudo apt-get update
+          sudo apt-get install -y mono-devel libgdiplus fontconfig xvfb xauth libgl1-mesa-dri
+      - name: Install standard Godot 4.4
+        run: |
+          curl --fail --location --retry 3 -o godot.zip https://github.com/godotengine/godot-builds/releases/download/4.4-stable/Godot_v4.4-stable_linux.x86_64.zip
+          unzip -q godot.zip
+          chmod +x Godot_v4.4-stable_linux.x86_64
+          sudo mv Godot_v4.4-stable_linux.x86_64 /usr/local/bin/godot
+          rm godot.zip
+      - name: Formatting and lint
+        run: make lint
+      - name: Offline tests
+        run: make test
+      - name: GPU tests
+        run: make test-gpu
+      - name: Build source archive
+        run: python3 tools/release.py

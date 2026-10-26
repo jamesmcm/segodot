@@ -5,7 +5,10 @@ signal response(command: String, data: Dictionary)
 signal failed(message: String)
 signal command_failed(command: String, code: String, message: String)
 
-const MAX_RESPONSE := 32 * 1024 * 1024
+const CONNECT_TIMEOUT_MS := 5000
+const QUERY_TIMEOUT_MS := 12000
+const ACTION_TIMEOUT_MS := 610000
+const MAX_RESPONSE_BYTES := 32 * 1024 * 1024
 var peer := StreamPeerTCP.new()
 var config: Dictionary = {}
 var pending: Dictionary = {}
@@ -15,10 +18,15 @@ var connecting := false
 var is_authenticated := false
 var connect_deadline := 0
 
+
 func connect_bridge(path: String) -> void:
 	disconnect_bridge()
 	var parsed: Variant = JSON.parse_string(FileAccess.get_file_as_string(path))
-	if not parsed is Dictionary or not parsed.get("token") is String or not parsed.get("port") is float:
+	if (
+		not parsed is Dictionary
+		or not parsed.get("token") is String
+		or not parsed.get("port") is float
+	):
 		failed.emit("Cannot read connection settings: " + path)
 		return
 	config = parsed
@@ -30,7 +38,8 @@ func connect_bridge(path: String) -> void:
 		failed.emit("Cannot connect to the bridge: " + error_string(error))
 		return
 	connecting = true
-	connect_deadline = Time.get_ticks_msec() + 5000
+	connect_deadline = Time.get_ticks_msec() + CONNECT_TIMEOUT_MS
+
 
 func disconnect_bridge() -> void:
 	peer.disconnect_from_host()
@@ -38,6 +47,7 @@ func disconnect_bridge() -> void:
 	is_authenticated = false
 	pending.clear()
 	buffer.clear()
+
 
 func request(command: String, arguments: Dictionary = {}) -> int:
 	if peer.get_status() != StreamPeerTCP.STATUS_CONNECTED:
@@ -47,11 +57,15 @@ func request(command: String, arguments: Dictionary = {}) -> int:
 	message["id"] = sequence
 	message["command"] = command
 	var write := command in ["native_action", "ui_input", "open_system", "move_unit", "select_unit"]
-	pending[sequence] = {"command": command, "deadline": Time.get_ticks_msec() + (610000 if write else 12000)}
+	pending[sequence] = {
+		"command": command,
+		"deadline": Time.get_ticks_msec() + (ACTION_TIMEOUT_MS if write else QUERY_TIMEOUT_MS)
+	}
 	var error := peer.put_data((JSON.stringify(message) + "\n").to_utf8_buffer())
 	if error != OK:
 		_drop("Failed to send request: " + error_string(error))
 	return sequence
+
 
 func _process(_delta: float) -> void:
 	peer.poll()
@@ -75,7 +89,7 @@ func _process(_delta: float) -> void:
 			_drop("Failed to receive bridge response.")
 			return
 		buffer.append_array(received[1])
-		if buffer.size() > MAX_RESPONSE:
+		if buffer.size() > MAX_RESPONSE_BYTES:
 			_drop("Bridge response exceeds the 32 MiB limit.")
 			return
 		var newline := buffer.find(10)
@@ -89,9 +103,14 @@ func _process(_delta: float) -> void:
 			_drop("Bridge timed out while waiting for the game. Reconnect to retry.")
 			return
 
+
 func _handle_line(line: String) -> void:
 	var message: Variant = JSON.parse_string(line)
-	if not message is Dictionary or not message.get("id") is float or not pending.has(int(message.id)):
+	if (
+		not message is Dictionary
+		or not message.get("id") is float
+		or not pending.has(int(message.id))
+	):
 		_drop("Invalid bridge response or unexpected request ID.")
 		return
 	var id := int(message.id)
@@ -99,8 +118,12 @@ func _handle_line(line: String) -> void:
 	pending.erase(id)
 	if message.get("status") != "ok":
 		var error: Dictionary = message.get("error", {})
-		command_failed.emit(command, str(error.get("code", "error")), str(error.get("message", "Query failed")))
-		failed.emit(str(error.get("code", "error")) + ": " + str(error.get("message", "Query failed")))
+		command_failed.emit(
+			command, str(error.get("code", "error")), str(error.get("message", "Query failed"))
+		)
+		failed.emit(
+			str(error.get("code", "error")) + ": " + str(error.get("message", "Query failed"))
+		)
 		if command == "hello":
 			disconnect_bridge()
 		return
@@ -116,6 +139,7 @@ func _handle_line(line: String) -> void:
 		authenticated.emit(data)
 	else:
 		response.emit(command, data)
+
 
 func _drop(message: String) -> void:
 	disconnect_bridge()

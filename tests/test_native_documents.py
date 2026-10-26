@@ -1,4 +1,5 @@
 """Compare cached parser templates and mutable control isolation with original UDS documents."""
+
 import os
 from pathlib import Path
 import shutil
@@ -6,8 +7,8 @@ import subprocess
 import tempfile
 import unittest
 
-ROOT=Path(__file__).resolve().parents[1]
-SOURCE=r'''
+ROOT = Path(__file__).resolve().parents[1]
+SOURCE = r"""
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -84,32 +85,62 @@ class TableTest {
   Console.WriteLine("Document differential: PASS ("+checks+" complete element states, independent mutable controls/arrays); repeated parser speedup "+((double)before/clock.ElapsedTicks).ToString("F2")+"x");
  }
 }
-'''
+"""
 
 
 class NativeDocumentTests(unittest.TestCase):
     def test_original_document_templates(self):
         if not shutil.which("mcs") or not shutil.which("mono"):
             self.skipTest("Requires Mono compiler/runtime")
-        steam=Path.home()/".local/share/Steam/steamapps/common"
-        game=steam/"Shadow Empire/ShadowEmpire.exe"
-        candidates=list(steam.glob("Proton*/files/share/wine/mono/**/gac/Microsoft.VisualBasic/*/Microsoft.VisualBasic.dll"))
-        harmony=ROOT/"seharmony/0Harmony.dll"
+        steam = Path.home() / ".local/share/Steam/steamapps/common"
+        game = steam / "Shadow Empire/ShadowEmpire.exe"
+        candidates = list(
+            steam.glob(
+                "Proton*/files/share/wine/mono/**/gac/Microsoft.VisualBasic/*/Microsoft.VisualBasic.dll"
+            )
+        )
+        harmony = ROOT / "seharmony/0Harmony.dll"
         if not candidates or not game.exists() or not harmony.exists():
             self.skipTest("Requires installed game, VB runtime and local Harmony")
         with tempfile.TemporaryDirectory() as directory:
-            source=Path(directory)/"TableTest.cs";source.write_text(SOURCE)
-            output=Path(directory)/"TableTest.exe"
+            source = Path(directory) / "TableTest.cs"
+            source.write_text(SOURCE)
+            output = Path(directory) / "TableTest.exe"
             # The executable's assembly name is WindowsApplication1.
-            shutil.copyfile(game,Path(directory)/"WindowsApplication1.dll")
-            subprocess.run(["mcs","-optimize+","-out:"+str(output),"-r:"+str(harmony),"-r:"+str(game),
-                            "-r:System.Drawing","-r:/usr/lib/mono/4.8-api/Microsoft.VisualBasic.dll",str(source),
-                            str(ROOT/"bridge/NativeDocuments.cs")],check=True,capture_output=True,text=True)
-            env=dict(os.environ,MONO_PATH=":".join(map(str,[harmony.parent,game.parent,candidates[0].parent])))
-            env.pop("SEGODOT_ORIGINAL_DOCUMENTS",None)
-            result=subprocess.run(["mono",str(output)],env=env,check=True,capture_output=True,text=True)
-            self.assertIn("differential: PASS",result.stdout)
+            shutil.copyfile(game, Path(directory) / "WindowsApplication1.dll")
+            subprocess.run(
+                [
+                    "mcs",
+                    "-optimize+",
+                    "-out:" + str(output),
+                    "-r:" + str(harmony),
+                    "-r:" + str(game),
+                    "-r:System.Drawing",
+                    "-r:/usr/lib/mono/4.8-api/Microsoft.VisualBasic.dll",
+                    str(source),
+                    str(ROOT / "bridge/NativeDocuments.cs"),
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            env = dict(
+                os.environ,
+                MONO_PATH=":".join(
+                    map(str, [harmony.parent, game.parent, candidates[0].parent])
+                ),
+            )
+            env.pop("SEGODOT_ORIGINAL_DOCUMENTS", None)
+            result = subprocess.run(
+                ["mono", str(output)],
+                env=env,
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            self.assertIn("differential: PASS", result.stdout)
             print(result.stdout.strip())
 
 
-if __name__=="__main__":unittest.main()
+if __name__ == "__main__":
+    unittest.main()

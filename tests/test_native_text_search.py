@@ -1,4 +1,5 @@
 """Compare cached VB searches against original Unicode/culture/exception semantics."""
+
 import os
 from pathlib import Path
 import shutil
@@ -7,7 +8,7 @@ import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
-SOURCE = r'''
+SOURCE = r"""
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -44,32 +45,57 @@ class NumbersTest {
   Console.WriteLine("Search differential: PASS ("+checks+" results/exceptions plus eviction); repeated collation speedup "+((double)before/clock.ElapsedTicks).ToString("F2")+"x");
  }
 }
-'''
+"""
 
 
 class NativeTextSearchTests(unittest.TestCase):
     def test_original_and_cached_searches(self):
         if not shutil.which("mcs") or not shutil.which("mono"):
             self.skipTest("Requires Mono compiler/runtime")
-        steam = Path.home()/".local/share/Steam/steamapps/common"
-        candidates = list(steam.glob("Proton*/files/share/wine/mono/**/gac/Microsoft.VisualBasic/*/Microsoft.VisualBasic.dll"))
+        steam = Path.home() / ".local/share/Steam/steamapps/common"
+        candidates = list(
+            steam.glob(
+                "Proton*/files/share/wine/mono/**/gac/Microsoft.VisualBasic/*/Microsoft.VisualBasic.dll"
+            )
+        )
         if not candidates:
             self.skipTest("Requires an installed VB runtime")
-        harmony = ROOT/"seharmony/0Harmony.dll"
+        harmony = ROOT / "seharmony/0Harmony.dll"
         if not harmony.exists():
             self.skipTest("Requires local Harmony library")
         with tempfile.TemporaryDirectory() as directory:
-            source=Path(directory)/"NumbersTest.cs"
-            output=Path(directory)/"NumbersTest.exe"
+            source = Path(directory) / "NumbersTest.cs"
+            output = Path(directory) / "NumbersTest.exe"
             source.write_text(SOURCE)
-            subprocess.run(["mcs","-optimize+","-out:"+str(output),"-r:"+str(harmony),
-                            "-r:/usr/lib/mono/4.8-api/Microsoft.VisualBasic.dll",str(source),
-                            str(ROOT/"bridge/NativeTextSearch.cs")],check=True,capture_output=True,text=True)
-            env=dict(os.environ,MONO_PATH=str(harmony.parent)+":"+str(candidates[0].parent))
-            env.pop("SEGODOT_ORIGINAL_SEARCH",None)
-            result=subprocess.run(["mono",str(output)],env=env,check=True,capture_output=True,text=True)
-            self.assertIn("differential: PASS",result.stdout)
+            subprocess.run(
+                [
+                    "mcs",
+                    "-optimize+",
+                    "-out:" + str(output),
+                    "-r:" + str(harmony),
+                    "-r:/usr/lib/mono/4.8-api/Microsoft.VisualBasic.dll",
+                    str(source),
+                    str(ROOT / "bridge/NativeTextSearch.cs"),
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            env = dict(
+                os.environ,
+                MONO_PATH=str(harmony.parent) + ":" + str(candidates[0].parent),
+            )
+            env.pop("SEGODOT_ORIGINAL_SEARCH", None)
+            result = subprocess.run(
+                ["mono", str(output)],
+                env=env,
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            self.assertIn("differential: PASS", result.stdout)
             print(result.stdout.strip())
 
 
-if __name__=="__main__":unittest.main()
+if __name__ == "__main__":
+    unittest.main()
