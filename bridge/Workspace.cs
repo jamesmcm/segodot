@@ -66,6 +66,7 @@ namespace Segodot.Bridge
         internal static bool Loading;
         private static bool startupAttempted;
         private static object lastData;
+        private static int lastCampaign = -1;
         private static string frameId = "";
         private static string frameContext;
         internal static Dictionary<string, object> LastFrame;
@@ -113,6 +114,7 @@ namespace Segodot.Bridge
             virtualPointer = config.TryGetValue("virtual_pointer", out value) && value is bool && (bool)value;
             StartupSave = config.TryGetValue("startup_save", out value) ? Convert.ToString(value) : "";
             SharedFrames.Configure(config);
+            SaveStorage.Configure(config);
             string iconPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "se1.ico");
             if (File.Exists(iconPath))
                 try
@@ -135,14 +137,18 @@ namespace Segodot.Bridge
                 Epoch = Guid.NewGuid().ToString("N");
                 Revision++;
                 lastData = game.Data;
+                lastCampaign = game.Data.GameID;
                 Transport.Log("Loaded copied save; screen=" + form.Screeny.GetType().Name + ", round=" + game.Data.Round);
             }
-            if (lastData != null && !ReferenceEquals(lastData, game.Data))
+            if (lastData != null && (!ReferenceEquals(lastData, game.Data) || lastCampaign != game.Data.GameID))
             {
                 Epoch = Guid.NewGuid().ToString("N");
                 Revision++;
             }
             lastData = game.Data;
+            lastCampaign = game.Data.GameID;
+            SaveStorage.Apply(game);
+            FrontendState.Observe(game);
             ReportFeed.Observe(game);
             if (!startupAttempted && !String.IsNullOrEmpty(StartupSave) && !GameAdapter.Busy(game, form))
             {
@@ -179,12 +185,12 @@ namespace Segodot.Bridge
             }
             if (command != "native_action" && command != "ui_input" && command != "open_system" && command != "select_unit"
                 && command != "move_unit" && command != "load_save" && command != "resize_canvas"
-                && command != "set_audio")
+                && command != "set_audio" && command != "planned_move_step" && command != "set_frontend_state")
                 throw new BridgeError("unknown_command", "Unsupported bridge command.");
             string kind = request.ContainsKey("kind") ? Convert.ToString(request["kind"]) : "";
             bool presentationOnly = command == "ui_input"
                 && (kind == "move" || kind == "pan" || kind == "zoom" || kind == "wheel" || kind == "center");
-            if (!AllowWrite && command != "load_save" && command != "resize_canvas" && !presentationOnly)
+            if (!AllowWrite && command != "load_save" && command != "resize_canvas" && command != "set_frontend_state" && !presentationOnly)
                 throw new BridgeError("read_only", "This session was launched with writes disabled.");
             string operation = Text(request, "operation_id");
             if (operation.Length < 16 || operation.Length > 128)
@@ -245,6 +251,21 @@ namespace Segodot.Bridge
                     if (request.ContainsKey("audio_after"))
                         ((Dictionary<string, object>)response)["audio_events"] = AudioFeed.Query(O("after", request["audio_after"],
                             "epoch", request.ContainsKey("audio_epoch") ? request["audio_epoch"] : ""));
+                }
+                else if (command == "set_frontend_state")
+                {
+                    response = FrontendState.Set(game, request);
+                    presentationOnly = true;
+                }
+                else if (command == "planned_move_step")
+                {
+                    response = MovementOrders.Run(game, form, request, true);
+                    var result = (Dictionary<string,object>)response;
+                    if (Convert.ToString(result["status"]) == "moved" || Convert.ToString(result["status"]) == "arrived")
+                    { Revision++; CounterSprites.MovementRevision(Revision); }
+                    result["graphics_revision"] = GraphicsRevision;
+                    result["ui"] = NativeUi.Get(game, form);
+                    presentationOnly = true;
                 }
                 else if (command == "resize_canvas")
                 {
@@ -496,6 +517,7 @@ namespace Segodot.Bridge
             string destination = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "savedgames", "segodot-active.se1");
             Directory.CreateDirectory(Path.GetDirectoryName(destination));
             if (Path.GetFullPath(path) != Path.GetFullPath(destination)) File.Copy(path, destination, true);
+            FrontendState.PrepareLoad(path);
             game.EditObj.LoadFileName = destination;
             game.EditObj.LoadingResult = LoadType.None;
             game.EditObj.LoadNoNewEdit = false;
@@ -920,6 +942,31 @@ namespace Segodot.Bridge
             // Selection only changes the order bar and the highlight overlay.
             form.Screeny.FlagAll();
             form.PaintScreeny();
+        }
+
+        internal static void BeginPlannedMove(GameClass game, Form1 form, int index, bool strategic)
+        {
+            Key(form, 27);
+            Select(game, form, index);
+            Key(form, strategic ? 83 : 77);
+        }
+
+        internal static void ClickPlannedHex(GameClass game, Form1 form, int x, int y, int map)
+        {
+            ClickHex(game, form, x, y, map, game.EditObj.useLeftRightClickMode && game.Data.RuleVar[701] > 0 ? 2 : 1);
+        }
+
+        internal static void RestorePlannedSelection(GameClass game, Form1 form, int index, int x, int y, int map)
+        {
+            Key(form, 27);
+            if (index >= 0 && index <= game.Data.UnitCounter && game.Data.UnitObj[index] != null && game.Data.UnitObj[index].Regime == game.Data.Turn)
+                Select(game, form, index);
+            else
+            {
+                game.EditObj.UnitSelected = -1;
+                game.SelectX = x; game.SelectY = y; game.EditObj.MapSelected = map;
+                form.Screeny.FlagAll(); form.PaintScreeny();
+            }
         }
 
         internal static void NativeDrag(GameClass game, Form1 form, int x, int y, int endX, int endY)

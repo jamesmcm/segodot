@@ -11,7 +11,8 @@ namespace Segodot.Bridge
         internal const string SupportedHash = "50a932e6f9f097452f2cdbc6bb5d22eb03263d469daf814553800cb42e855cd7";
         internal static readonly string[] Commands = { "get_native_ui", "native_action", "get_render_manifest", "get_live_reports", "get_audio_events", "get_ui_events", "get_runtime_info", "get_world_summary", "get_snapshot", "get_hex_details",
             "get_native_history", "get_map_preview", "get_ui_frame", "get_map_tiles", "get_map_counters", "get_systems", "get_operation", "load_save", "get_cinematic_frame",
-            "ui_input", "open_system", "select_unit", "move_unit", "get_dialog", "dialog_action", "resize_canvas", "set_audio" };
+            "ui_input", "open_system", "select_unit", "move_unit", "get_dialog", "dialog_action", "resize_canvas", "set_audio",
+            "get_movement_preview", "planned_move_step", "get_frontend_state", "set_frontend_state", "get_unit_guidance", "get_management_catalog" };
         private static long sequence;
 
         internal static Dictionary<string, object> Obj(params object[] pairs)
@@ -50,6 +51,10 @@ namespace Segodot.Bridge
         {
             string command = Convert.ToString(request["command"]);
             if (command == "get_native_ui") return NativeUi.Get(game, form);
+            if (command == "get_movement_preview") return MovementOrders.Run(game, form, request, false);
+            if (command == "get_frontend_state") return FrontendState.Get(game);
+            if (command == "get_management_catalog") return ManagementCatalog.Get(game, form, request);
+            if (command == "get_unit_guidance") return UnitGuidance.Get(game, form, request);
             if (command == "get_map_preview") return NativePreview.Get(game, form);
             if (command == "get_render_manifest") return RenderManifest.Get(game, form);
             if (command == "get_live_reports") return ReportFeed.Query(request);
@@ -106,6 +111,7 @@ namespace Segodot.Bridge
                 if (x < 0 || y < 0 || x >= map.HexObj.GetLength(0) || y >= map.HexObj.GetLength(1))
                     throw new BridgeError("invalid_argument", "Hex coordinates are out of bounds.");
                 return Obj("map", mapIndex, "round", game.Data.Round, "player_regime", game.Data.Turn,
+                    "context", Workspace.Context(game), "logistics", LogisticsOverlay.Inspect(game, map.HexObj[x, y]),
                     "hex", Hex(game, map.HexObj[x, y], x, y, mapIndex), "units", Units(game, mapIndex, x, y));
             }
             return Snapshot(game, form, mapIndex);
@@ -174,7 +180,7 @@ namespace Segodot.Bridge
                 "game_version", typeof(GameClass).Assembly.GetName().Version.ToString(),
                 "round", game.Data.Round, "player_regime", player, "read_only", !Workspace.AllowWrite,
                 "context", Workspace.Context(game), "graphics_revision", Workspace.GraphicsRevision,
-                "selected_unit", game.EditObj.UnitSelected,
+                "selected_unit", game.EditObj.UnitSelected, "campaign_id", game.Data.GameID.ToString(),
                 "camera", new[] { game.CornerX, game.CornerY, game.EditObj.Zoom },
                 "map", Obj("index", mapIndex, "name", map.Name, "width", map.HexObj.GetLength(0),
                     "height", map.HexObj.GetLength(1), "wrap_x", map.MapLoop, "coordinates", "odd-q"),
@@ -280,7 +286,10 @@ namespace Segodot.Bridge
                 string icon = symbol >= 0 ? BitmapStore.MakeBigString(BitmapStore.GetFileName(symbol)).Replace('\\', '/') : "";
                 var hex=game.Data.MapObj[mapIndex].HexObj[unit.X,unit.Y];
                 int stackOrder=Array.IndexOf(hex.UnitList,i,0,Math.Max(0,hex.UnitCounter+1));
-                units.Add(Obj("stack_order",stackOrder,"index", i, "name", unit.Name, "regime", unit.Regime, "x", unit.X, "y", unit.Y,
+                units.Add(Obj("stack_order",stackOrder,"index", i, "unit_key", MovementOrders.UnitKey(game,i), "name", unit.Name, "regime", unit.Regime, "x", unit.X, "y", unit.Y,
+                    "hq", unit.HQ, "guard", unit.cycleOrder < 0, "hq_power", unit.Map == 0 && unit.HQ >= 0 ? (object)game.HandyFunctionsObj.Gethqpow(i) : null,
+                    "ammo", unit.StockpileCurrent, "ammo_capacity", game.HandyFunctionsObj.GetMaxStockpile(i), "readiness", game.HandyFunctionsObj.GetAverageRdn(i), "morale", game.HandyFunctionsObj.GetAverageMor(i),
+                    "fuel_requested", unit.FuelRequested, "fuel_received", unit.FuelReceived, "supply_requested", unit.SupplyInReq, "supply_received", unit.SupplyIn,
                     "sprite_path", icon, "is_hq", unit.IsHQ, "move_ap_spent", unit.MoveAPSpent,
                     "ap", game.HandyFunctionsObj.GetLowestAp(i)));
             }

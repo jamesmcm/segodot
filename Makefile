@@ -24,10 +24,14 @@ test:
 	$(GODOT) --headless --path segodot --script res://tests/test_frontend.gd
 	$(GODOT) --headless --path segodot --script res://tests/test_native_frontend.gd
 	$(GODOT) --headless --path segodot --script res://tests/test_launcher_settings.gd
+	$(GODOT) --headless --path segodot --script res://tests/test_planned_orders.gd
+	$(GODOT) --headless --path segodot --script res://tests/test_management_guidance.gd
+	$(GODOT) --headless --path segodot --script res://tests/test_usability_ui.gd
 	$(PYTHON) -m unittest discover -s tests
 
 test-gpu:
 	xvfb-run -a $(GODOT) --path segodot --script res://tests/test_terrain_shader.gd
+	xvfb-run -a $(GODOT) --path segodot --script res://tests/test_usability_ui.gd
 
 release: lint test
 	$(PYTHON) tools/release.py

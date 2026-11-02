@@ -13,6 +13,7 @@ import os
 from pathlib import Path
 import secrets
 import signal
+import shutil
 import socket
 import subprocess
 import time
@@ -21,6 +22,20 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 LOCAL = ROOT / ".local"
 DEFAULT_STEAM = Path.home() / ".steam/steam"
+
+
+def copy_save(source, destination):
+    """Stage a save with its companion; never reuse another save's metadata."""
+    source, destination = Path(source), Path(destination)
+    if source.resolve() == destination.resolve():
+        return
+    shutil.copy2(source, destination)
+    companion = Path(str(source) + ".segodot.json")
+    staged_companion = Path(str(destination) + ".segodot.json")
+    if companion.is_file():
+        shutil.copy2(companion, staged_companion)
+    else:
+        staged_companion.unlink(missing_ok=True)
 
 
 def clone(source, destination):
@@ -90,12 +105,9 @@ def prepare(args):
     )
     if args.save:
         destination = user_dir / "Documents/My Games/Shadow Empire/segodot-test.se1"
-        subprocess.run(["cp", str(args.save), str(destination)], check=True)
+        copy_save(args.save, destination)
         (LOCAL / "game/savedgames").mkdir(exist_ok=True)
-        subprocess.run(
-            ["cp", str(args.save), str(LOCAL / "game/savedgames/segodot-test.se1")],
-            check=True,
-        )
+        copy_save(args.save, LOCAL / "game/savedgames/segodot-test.se1")
         print(
             "Test save copied as segodot-test.se1 in the isolated Windows Documents folder.",
             flush=True,
@@ -113,6 +125,10 @@ def prepare(args):
         str(args.proton),
         "--engine-resolution",
         args.engine_resolution,
+        "--config",
+        str(args.config),
+        "--save-dir",
+        str(args.save_dir),
     ]
     if args.read_only:
         launch_args.append("--read-only")
@@ -128,10 +144,8 @@ def prepare(args):
         "offscreen_rendering": not args.current_display,
         "virtual_pointer": not args.current_display,
         "startup_save": "savedgames/segodot-test.se1" if args.save else "",
-        "save_dir": str(
-            LOCAL
-            / "compatdata/pfx/drive_c/users/steamuser/Documents/My Games/Shadow Empire"
-        ),
+        "save_dir": str(args.save_dir),
+        "settings_path": str(args.config),
         "asset_dir": str(args.game_dir / "graphics"),
         "game_dir": str(args.game_dir),
         "runtime_dir": str(LOCAL),
@@ -186,10 +200,14 @@ def main():
         "--config", type=Path, default=Path.home() / ".segodot/settings.toml"
     )
     parser.add_argument(
-        "--save-dir", type=Path, help="Native save directory (default ~/.segodot/saves)"
+        "--save-dir",
+        type=Path,
+        help="Default save directory (default ~/.segodot/saves)",
     )
     parser.add_argument(
-        "--terrain-mod-dir", type=Path, help="Optional DasTactic terrain mod directory"
+        "--terrain-mod-dir",
+        type=Path,
+        help="Optional terrain mod directory containing GraphicsAlt files",
     )
     parser.add_argument(
         "--prefix", type=Path, default=DEFAULT_STEAM / "steamapps/compatdata/1154840"

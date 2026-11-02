@@ -5,6 +5,7 @@ signal hex_activated(coord: Vector2i)
 signal hex_clicked(coord: Vector2i, button: int)
 signal hex_hovered(coord: Vector2i)
 signal path_changed(cost: int)
+signal map_gesture(coord: Vector2i, button: int, modifiers: int)
 const RADIUS := 64.0
 const HEX_HEIGHT := 96.0
 const COLUMN_STEP := 106.0
@@ -21,8 +22,23 @@ const TerrainRenderer = preload("res://scripts/terrain_renderer.gd")
 @export var fill_map := false
 @export var political := false
 @export var city_labels := false
+@export var context_menu_input := false
+@export var planner_input := false
+@export var edge_scrolling := false
+@export var edge_scroll_speed := 650.0
+@export var navigation_shortcuts_enabled := true
 
 var world: RefCounted
+var planned_routes: Array = []
+var hq_coverage: Dictionary = {}
+var hq_guidance: Dictionary = {}:
+	set(value):
+		hq_guidance = value
+		hq_coverage = {}
+		for cell: Array in value.get("cells", []):
+			hq_coverage[Vector2i(int(cell[0]), int(cell[1]))] = int(cell[2])
+var terrain_hazards: Dictionary = {}
+var shortcut_handler: Callable
 var wrap := false
 var map_period := 0.0
 var pan := Vector2(70, 70)
@@ -103,6 +119,9 @@ func _ready() -> void:
 
 func clear_world() -> void:
 	world = null
+	planned_routes.clear()
+	hq_guidance = {}
+	terrain_hazards.clear()
 	tiles.clear()
 	selected = INVALID
 	selected_unit = -1
@@ -351,6 +370,9 @@ func minimum_zoom() -> float:
 
 
 func _gui_input(event: InputEvent) -> void:
+	if event is InputEventKey and shortcut_handler.is_valid() and shortcut_handler.call(event):
+		accept_event()
+		return
 	if event is InputEventMouseButton:
 		if event.pressed:
 			grab_focus()
@@ -368,7 +390,10 @@ func _gui_input(event: InputEvent) -> void:
 			):
 				var coord := coordinate_at(event.position)
 				if coord != INVALID:
-					hex_clicked.emit(coord, 2)
+					if context_menu_input or (planner_input and event.shift_pressed):
+						map_gesture.emit(coord, 2, event.get_modifiers_mask())
+					else:
+						hex_clicked.emit(coord, 2)
 		elif event.pressed and event.button_index == MOUSE_BUTTON_WHEEL_UP:
 			zoom_at(event.position, 1.15)
 		elif event.pressed and event.button_index == MOUSE_BUTTON_WHEEL_DOWN:
@@ -415,11 +440,16 @@ func _gui_input(event: InputEvent) -> void:
 		hover_coord = hovered
 		hex_hovered.emit(hovered)
 		marker_layer.queue_redraw()
-	elif event is InputEventKey:
+	elif event is InputEventKey and navigation_shortcuts_enabled:
 		var pan_keys: Array = [KEY_UP, KEY_LEFT, KEY_DOWN, KEY_RIGHT]
 		if not gameplay_input or wasd_panning:
 			pan_keys += [KEY_W, KEY_A, KEY_S, KEY_D]
-		if event.keycode in pan_keys:
+		if (
+			event.keycode in pan_keys
+			and not event.alt_pressed
+			and not event.ctrl_pressed
+			and not event.shift_pressed
+		):
 			if event.pressed:
 				navigation_keys[event.keycode] = true
 			else:
@@ -436,7 +466,24 @@ func _gui_input(event: InputEvent) -> void:
 
 
 func _process(delta: float) -> void:
-	if not is_visible_in_tree() or navigation_keys.is_empty():
+	if not is_visible_in_tree():
+		return
+	if (
+		edge_scrolling
+		and gameplay_input
+		and get_window().has_focus()
+		and get_viewport().gui_get_hovered_control() == self
+		and not dragging
+	):
+		var mouse := get_local_mouse_position()
+		var direction := Vector2.ZERO
+		if Rect2(Vector2.ZERO, size).has_point(mouse):
+			direction.x = -1 if mouse.x < 16 else 1 if mouse.x > size.x - 16 else 0
+			direction.y = -1 if mouse.y < 16 else 1 if mouse.y > size.y - 16 else 0
+		if not direction.is_zero_approx():
+			pan -= direction.normalized() * maxf(0, edge_scroll_speed) * delta
+			_update_camera()
+	if navigation_keys.is_empty():
 		return
 	var right := navigation_keys.has(KEY_RIGHT) or navigation_keys.has(KEY_D)
 	var left := navigation_keys.has(KEY_LEFT) or navigation_keys.has(KEY_A)
@@ -859,9 +906,106 @@ func _draw_path_line(points: Array, gold: Color) -> void:
 				)
 
 
+func _draw_planned_routes() -> void:
+	for route: Dictionary in planned_routes:
+		if route.get("status") == "completed":
+			continue
+		var color := Color("e5c56a")
+		if route.get("status") == "paused":
+			color = Color("e79564")
+		elif route.get("status") == "waiting":
+			color = Color("7eb7e8")
+		var path: Array = route.get("path", [])
+		for offset: float in _offsets():
+			var points: Array[Vector2] = []
+			for cell: Array in path:
+				var point := center_of(Vector2i(int(cell[0]), int(cell[1])))
+				if not points.is_empty() and wrap and map_period > 0:
+					point.x += roundf((points.back().x - point.x) / map_period) * map_period
+				points.append(point)
+			for i in range(1, points.size()):
+				marker_layer.draw_dashed_line(
+					points[i - 1] * zoom + pan + Vector2(offset * zoom, 0),
+					points[i] * zoom + pan + Vector2(offset * zoom, 0),
+					color,
+					2,
+					7
+				)
+			var number := 0
+			for waypoint: Array in route.get("waypoints", []):
+				number += 1
+				var at := (
+					center_of(Vector2i(int(waypoint[0]), int(waypoint[1]))) * zoom
+					+ pan
+					+ Vector2(offset * zoom, 0)
+				)
+				marker_layer.draw_arc(at, 9, 0, TAU, 24, color, 2)
+				marker_layer.draw_string(
+					font, at + Vector2(11, 5), str(number), HORIZONTAL_ALIGNMENT_LEFT, -1, 16, color
+				)
+
+
+func _draw_guidance() -> void:
+	var coverage := hq_coverage
+	for offset: float in _offsets():
+		var shift := pan + Vector2(offset * zoom, 0)
+		for coord: Vector2i in coverage:
+			var strength := int(coverage[coord])
+			if strength <= 0:
+				continue
+			var center := center_of(coord) * zoom + shift
+			if not Rect2(Vector2.ZERO, size).grow(100 * zoom).has_point(center):
+				continue
+			var outline := PackedVector2Array()
+			for corner: Vector2 in corners:
+				outline.append(center + corner * zoom)
+			var color := (
+				Color(0.2, 0.85, 0.5, 0.09) if strength >= 100 else Color(1, 0.65, 0.15, 0.10)
+			)
+			marker_layer.draw_colored_polygon(outline, color)
+			for facing in range(6):
+				var adjacent := neighbor(coord, facing)
+				if wrap and world != null:
+					adjacent.x = posmod(adjacent.x, world.width)
+				var other := int(coverage.get(adjacent, 0))
+				if (strength >= 100 and other < 100) or other <= 0:
+					var edge := (facing + 4) % 6
+					marker_layer.draw_line(
+						outline[edge],
+						outline[(edge + 1) % 6],
+						Color(0.25, 0.95, 0.6, 0.8) if strength >= 100 else Color(1, 0.7, 0.2, 0.7),
+						2
+					)
+		for coord: Vector2i in terrain_hazards:
+			if not movement_cells.has(coord) and coord != hover_coord:
+				continue
+			var center := center_of(coord) * zoom + shift
+			if not Rect2(Vector2.ZERO, size).grow(100 * zoom).has_point(center):
+				continue
+			var outline := PackedVector2Array()
+			for corner: Vector2 in corners:
+				outline.append(center + corner * zoom * 0.9)
+			outline.append(outline[0])
+			marker_layer.draw_polyline(outline, Color(1, 0.25, 0.15, 0.85), 2)
+			marker_layer.draw_string(
+				font,
+				center + Vector2(-4, 6),
+				"!",
+				HORIZONTAL_ALIGNMENT_LEFT,
+				-1,
+				20,
+				Color(1, 0.65, 0.3)
+			)
+		if hq_guidance.has("x"):
+			var center := center_of(Vector2i(int(hq_guidance.x), int(hq_guidance.y))) * zoom + shift
+			marker_layer.draw_arc(center, 16, 0, TAU, 32, Color(0.3, 1, 0.65), 2)
+
+
 func _draw_markers() -> void:
 	if world == null or size.x < 16 or size.y < 16:
 		return
+	_draw_guidance()
+	_draw_planned_routes()
 	if history_active:
 		for offset: float in _offsets():
 			for token: Dictionary in history_tokens:

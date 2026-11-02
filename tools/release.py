@@ -12,6 +12,7 @@ import tarfile
 
 ROOT = Path(__file__).resolve().parents[1]
 ROOT_FILES = {
+    "AGENTS.md",
     "README.md",
     "VERSION",
     "CHANGELOG.md",
@@ -44,6 +45,7 @@ EXTENSIONS = {
     ".tres",
     ".godot",
     ".svg",
+    ".webp",
     ".sh",
     ".py",
     ".md",
@@ -63,6 +65,14 @@ EXCLUDED_DIRS = {
     "obj",
     "__pycache__",
     "savedgames",
+}
+PUBLIC_DOCS = {
+    # Keep in sync when adding tracked documentation under docs/.
+    "docs/DEVELOPMENT.md",
+    "docs/FEATURES.md",
+    "docs/GODOT.md",
+    "docs/INSTALL.md",
+    "docs/SETTINGS.md",
 }
 
 
@@ -94,6 +104,14 @@ def source_paths(root):
             or path.name == ".gitignore"
             or str(relative) == "protocol/examples/snapshot.json"
         ):
+            if relative.parts[0] == "docs":
+                is_public_doc = str(relative) in PUBLIC_DOCS
+                is_public_image = (
+                    relative.parts[1:2] == ("images",)
+                    and path.suffix.lower() == ".webp"
+                )
+                if not (is_public_doc or is_public_image):
+                    continue
             yield path
 
 

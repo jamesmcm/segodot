@@ -21,12 +21,12 @@ jobs:
           python -m pip install -r requirements-dev.txt
           sudo apt-get update
           sudo apt-get install -y mono-devel libgdiplus fontconfig xvfb xauth libgl1-mesa-dri
-      - name: Install standard Godot 4.4
+      - name: Install standard Godot 4.7.2
         run: |
-          curl --fail --location --retry 3 -o godot.zip https://github.com/godotengine/godot-builds/releases/download/4.4-stable/Godot_v4.4-stable_linux.x86_64.zip
+          curl --fail --location --retry 3 -o godot.zip https://github.com/godotengine/godot-builds/releases/download/4.7.2-stable/Godot_v4.7.2-stable_linux.x86_64.zip
           unzip -q godot.zip
-          chmod +x Godot_v4.4-stable_linux.x86_64
-          sudo mv Godot_v4.4-stable_linux.x86_64 /usr/local/bin/godot
+          chmod +x Godot_v4.7.2-stable_linux.x86_64
+          sudo mv Godot_v4.7.2-stable_linux.x86_64 /usr/local/bin/godot
           rm godot.zip
       - name: Formatting and lint
         run: make lint

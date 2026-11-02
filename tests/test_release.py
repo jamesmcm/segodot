@@ -27,6 +27,8 @@ class ReleaseTests(unittest.TestCase):
                 "tools/proton/example.exe.config": "<configuration/>",
                 "protocol/examples/snapshot.json": "{}",
                 "docs/GODOT.md": "Architecture",
+                "docs/images/example.webp": "synthetic image",
+                "docs/PRIVATE_NOTES.md": "local notes",
                 ".local/connection.json": "secret",
                 ".local/game/ShadowEmpire.exe": "proprietary",
                 "segodot/.godot/imported/cache.gd": "generated",
@@ -53,10 +55,11 @@ class ReleaseTests(unittest.TestCase):
                     name
                     for name in files
                     if name in release.ROOT_FILES
+                    or name in release.PUBLIC_DOCS
+                    or name.startswith("docs/images/")
+                    or name == "protocol/examples/snapshot.json"
                     or name.startswith(
                         (
-                            "docs/",
-                            "protocol/examples/",
                             "segodot/project",
                             "segodot/scripts/",
                             "tools/proton/",
@@ -65,6 +68,11 @@ class ReleaseTests(unittest.TestCase):
                 }
                 self.assertEqual(names, expected)
                 self.assertTrue(all(member.isfile() for member in archive.getmembers()))
+                self.assertFalse(
+                    {Path(name).suffix.lower() for name in names}
+                    & {".exe", ".dll", ".pdb", ".se1", ".pdf"},
+                    "Source archives must not contain game files or dependency binaries",
+                )
             self.assertTrue(
                 first.with_name(first.name + ".sha256")
                 .read_text()

@@ -8,6 +8,21 @@ namespace Segodot.Bridge
     // from the current player's original simulation arrays, never a second model.
     internal static class LogisticsOverlay
     {
+        internal static object Inspect(GameClass game, HexClass hex)
+        {
+            if (game.Data.RuleVar[403] <= 0 || (game.Data.ShrowdOn && hex.get_SeeNow(game.Data.Turn) < 1)
+                || hex.Regime < 0 || !game.HandyFunctionsObj.IsAlliedOrSelf(game.Data.Turn, hex.Regime)) return null;
+            var rows = new List<object>();
+            for (int direction = 0; direction < 7; direction++)
+                rows.Add(GameAdapter.Obj("direction", direction,
+                    "current", hex.LISpoints == null ? (object)null : Value(hex.LISpoints, direction),
+                    "used", hex.LIShistory == null ? (object)null : Value(hex.LIShistory, direction),
+                    "initial", hex.LIStotalHistory == null ? (object)null : Value(hex.LIStotalHistory, direction),
+                    // Preview arrays may be stale before the original preview is enabled.
+                    "preview", game.EditObj.layerLisPreview && hex.tempPreviewLIS != null ? (object)Value(hex.tempPreviewLIS, direction) : null));
+            return GameAdapter.Obj("connections", rows, "preview_available", game.EditObj.layerLisPreview);
+        }
+
         private static int Value(int[] values, int direction)
         { return values != null && direction < values.Length ? Math.Max(0, values[direction]) : 0; }
         private static int Width(int points)

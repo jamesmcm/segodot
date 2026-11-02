@@ -233,6 +233,7 @@ namespace Segodot.Bridge
                 Directory.CreateDirectory(directory);
                 string copy = Path.Combine(directory, "segodot-picked-" + Guid.NewGuid().ToString("N") + ".se1");
                 File.Copy(result, copy);
+                FrontendState.PrepareLoad(result);
                 result = copy;
             }
             dialog.FileName = result;
@@ -241,12 +242,15 @@ namespace Segodot.Bridge
 
         internal static string ChoosePath(string title, string directory, string filename, string filter, bool save)
         {
+            bool gameSave = save && SaveStorage.IsGameFilter(filter);
+            if (gameSave && !String.IsNullOrEmpty(SaveStorage.DirectoryPath)) directory = SaveStorage.DirectoryPath;
             active = GameAdapter.Obj("active", true, "dialog_id", Guid.NewGuid().ToString("N"), "kind", "file",
                 "title", title, "directory", directory, "filename", filename,
                 "filter", filter, "save", save,
                 "buttons", new List<object> { GameAdapter.Obj("id", "1", "text", "Select"), GameAdapter.Obj("id", "2", "text", "Cancel") });
             answer = null;
-            return Wait(true);
+            string result = Wait(true);
+            return gameSave && !String.IsNullOrEmpty(result) ? SaveStorage.Selection(result) : result;
         }
 
         private static string Wait(bool input)

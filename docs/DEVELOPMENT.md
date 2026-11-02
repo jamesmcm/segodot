@@ -1,9 +1,10 @@
 # Development and release checks
 
-Complete the dependency setup in [README.md](../README.md) first. Development
-commands below run from the repository root. Existing game files are not needed
-for the synthetic Godot tests; the assembly differential tests require an installed
-game and Mono and skip when their prerequisites are unavailable.
+Complete the dependency setup in [INSTALL.md](INSTALL.md) first, including
+Godot 4.7+. Development commands below run from the repository root. Existing game
+files are not needed for the synthetic Godot tests; the assembly differential tests
+require an installed game and Mono and skip when their prerequisites are
+unavailable.
 
 ## Tools and offline checks
 
@@ -114,18 +115,80 @@ and session comparison tools live under `tools/`.
 
 ## Prepare a source release
 
-The initial release is a Linux source preview. Godot exports alone are not a
+SEGodot releases are Linux-first source distributions. Godot exports alone are not a
 standalone distribution: the Python launcher, Mono host sources and installed
 game remain required alongside the Godot project.
 
-1. Update `VERSION`, `config/version` in `segodot/project.godot`, and `CHANGELOG.md` together.
+1. Update `VERSION`, `config/version` in `segodot/project.godot`, and
+   `CHANGELOG.md` together.
 2. Run `make lint`, `make test`, `make test-gpu` and the relevant live suites above.
 3. Run `make release`, or `python3 tools/release.py` after completed checks.
-4. Extract the resulting `dist/segodot-<version>-source.tar.gz` into an empty directory; run the README setup and a welcome-menu/new-game smoke test there.
+4. Extract the resulting `dist/segodot-<version>-source.tar.gz` into an empty directory; run the [installation setup](INSTALL.md) and a welcome-menu/new-game smoke test there.
 5. Review the archive and its `.sha256` file, release notes, supported game hash and known limitations before tagging or uploading.
 
+If you add a public page under `docs/`, add it to `PUBLIC_DOCS` in
+`tools/release.py`; public screenshots belong under `docs/images/` and are packaged
+automatically. Packages intentionally omit internal planning notes.
+
 The packaging allowlist includes authored source, scenes, shaders, UIDs,
-documentation and the synthetic protocol fixture. It excludes installed game
-files, `.local/`, Godot imports, caches, saves, dependency binaries and runtime
-credentials. `SOURCE_DATE_EPOCH` controls archive timestamps for reproducible
-builds. Packaging does not create a tag or publish a release.
+public documentation, public screenshots and the synthetic protocol fixture. It
+excludes installed game files, `.local/`, Godot imports, caches, saves, dependency
+binaries, runtime credentials and internal planning notes. `SOURCE_DATE_EPOCH`
+controls archive timestamps for reproducible builds. Packaging does not create a
+tag or publish a release.
+
+Planner-specific live checks accept campaign coordinates explicitly:
+
+```bash
+python3 tests/exercise_planned_orders.py \
+  --connection .local/testing/connection.json --output .local/planner-checks \
+  --unit UNIT_INDEX --normal-target X Y \
+  --waiting-strategic-target X Y --ready-strategic-target X Y
+```
+
+Choose an owned deployed formation, a reachable normal destination, a strategic
+hex with insufficient capacity and one with sufficient capacity. This moves the
+formation and performs an original Save/Load roundtrip into the output directory.
+`--end-turn` also exercises the next real human turn.
+
+The frontend/transport integration exercise additionally checks notify-only
+previews, interruption, ordered waypoints and the strategic setting switch:
+
+```bash
+godot --headless --path segodot \
+  --script res://tests/exercise_planned_frontend.gd -- \
+  --exercise-writes --connection "$PWD/.local/testing/connection.json" \
+  --unit UNIT_INDEX --waypoint1 X,Y --waypoint2 X,Y --strategic X,Y
+```
+
+Use a fresh disposable save before each exercise; targets must match its position,
+AP and known friendly terrain. The frontend exercise restores its temporary TOML
+changes. Add `--save /absolute/path/to/test.se1` to also verify that a queued
+Save captures edits made during an older metadata update. See the
+[Godot project guide](GODOT.md#common-changes) for the frontend services and
+extension points.
+
+For save integration, start a fresh disposable native session with its own
+`--save-dir` and run:
+
+```bash
+python3 tests/exercise_save_storage.py \
+  --connection .local/testing/connection.json --output .local/save-checks --autosave
+```
+
+This checks Ctrl+S's save command, the original Save button, configurable defaults,
+empty companions, overwrite, explicit destinations, error reporting and reload.
+`--autosave` ends the turn to exercise the original autosave controller.
+
+To check the original welcome-menu loading path, start a separate disposable host
+without `--save`, then load a disposable copy with nonempty active-player companion
+data (for example `original-button.se1` from the save exercise):
+
+```bash
+python3 tests/exercise_menu_load.py \
+  --connection .local/testing/connection.json \
+  --save /absolute/path/to/disposable-save.se1 --output .local/menu-load-checks
+```
+
+This verifies companion restoration, a subsequent Save roundtrip, and that the
+input save and companion remain unchanged.

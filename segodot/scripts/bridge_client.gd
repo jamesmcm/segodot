@@ -56,7 +56,18 @@ func request(command: String, arguments: Dictionary = {}) -> int:
 	var message := arguments.duplicate()
 	message["id"] = sequence
 	message["command"] = command
-	var write := command in ["native_action", "ui_input", "open_system", "move_unit", "select_unit"]
+	var write := (
+		command
+		in [
+			"native_action",
+			"ui_input",
+			"open_system",
+			"move_unit",
+			"select_unit",
+			"planned_move_step",
+			"set_frontend_state"
+		]
+	)
 	pending[sequence] = {
 		"command": command,
 		"deadline": Time.get_ticks_msec() + (ACTION_TIMEOUT_MS if write else QUERY_TIMEOUT_MS)

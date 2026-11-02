@@ -11,6 +11,57 @@ import settings
 
 
 class LauncherSettingsTests(unittest.TestCase):
+    def test_staging_preserves_save_pairs_and_removes_stale_companions(self):
+        from launch import copy_save
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            original = root / "original.se1"
+            staged = root / "staged.se1"
+            companion = Path(str(original) + ".segodot.json")
+            staged_companion = Path(str(staged) + ".segodot.json")
+            original.write_bytes(b"original save")
+            companion.write_text('{"orders": [1]}')
+            copy_save(original, staged)
+            self.assertEqual(staged.read_bytes(), original.read_bytes())
+            self.assertEqual(staged_companion.read_bytes(), companion.read_bytes())
+            companion.unlink()
+            original.write_bytes(b"another save without additions")
+            copy_save(original, staged)
+            self.assertFalse(staged_companion.exists())
+            self.assertEqual(original.read_bytes(), b"another save without additions")
+
+    def test_usability_switches_and_bindings_survive_launcher_configuration(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            path = root / "settings.toml"
+            settings.save(
+                path,
+                {
+                    "usability": {
+                        "multi_turn_movement": True,
+                        "queued_strategic_movement": False,
+                        "auto_execute_plans": False,
+                        "future_feature": True,
+                    },
+                    "shortcuts": {"engine_83": "Ctrl+J"},
+                },
+            )
+            args = argparse.Namespace(
+                config=path,
+                game_dir=root / "game",
+                save_dir=root / "saves",
+                terrain_mod_dir=root / "mods",
+            )
+            settings.configure(args)
+            saved = settings.load(path)
+            self.assertTrue(saved["usability"]["multi_turn_movement"])
+            self.assertFalse(saved["usability"]["queued_strategic_movement"])
+            self.assertFalse(saved["usability"]["auto_execute_plans"])
+            self.assertTrue(saved["usability"]["future_feature"])
+            self.assertEqual(saved["shortcuts"]["engine_83"], "Ctrl+J")
+            self.assertTrue(set(settings.USABILITY_DEFAULTS) <= set(saved["usability"]))
+
     def test_native_paths_and_cli_precedence_roundtrip(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

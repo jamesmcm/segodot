@@ -1,5 +1,6 @@
 extends ScrollContainer
 signal action(arguments: Dictionary)
+const UsabilityOptions = preload("res://scripts/usability_settings.gd")
 var values: Dictionary = {}
 
 
@@ -73,6 +74,70 @@ func configure(settings: Dictionary) -> void:
 			func():
 				action.emit({"command": "frontend_setting", "key": entry[0], "value": field.text})
 		)
+	var usability: Dictionary = values.get("usability", {})
+	var section := Label.new()
+	section.text = "USABILITY AND PLANNED ORDERS"
+	section.add_theme_font_size_override("font_size", 20)
+	column.add_child(section)
+	for key: String in UsabilityOptions.OPTIONS:
+		var option: Array = UsabilityOptions.OPTIONS[key]
+		var toggle := CheckBox.new()
+		toggle.text = str(option[1])
+		toggle.clip_text = true
+		toggle.tooltip_text = str(option[1])
+		toggle.button_pressed = bool(usability.get(key, option[0]))
+		toggle.toggled.connect(
+			func(enabled):
+				action.emit(
+					{"command": "frontend_setting", "key": "usability." + key, "value": enabled}
+				)
+		)
+		column.add_child(toggle)
+	for key: String in UsabilityOptions.SCALARS:
+		var row := HBoxContainer.new()
+		column.add_child(row)
+		var label := Label.new()
+		label.text = key.replace("_", " ").capitalize()
+		if key in ["entrenchment_loss_threshold", "low_fuel_reserve_threshold"]:
+			label.text += " (%)"
+		label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		row.add_child(label)
+		var number := SpinBox.new()
+		number.min_value = 0
+		number.max_value = 5000 if "ms" in key or "speed" in key else 100
+		if key == "tooltip_limit":
+			number.min_value = 1
+			number.max_value = 12
+		number.value = float(usability.get(key, UsabilityOptions.SCALARS[key]))
+		number.value_changed.connect(
+			func(value):
+				action.emit(
+					{"command": "frontend_setting", "key": "usability." + key, "value": value}
+				)
+		)
+		row.add_child(number)
+	for entry: Array in [
+		["units", "Orders & formations"],
+		["browse_leader", "Browse leaders"],
+		["browse_model", "Compare models"],
+		["browse_zone", "Zone dashboard and assets"],
+		["browse_research", "Research and councils"],
+		["browse_card", "Browse stratagems in hand"],
+		["browse_unit", "Formation hierarchy"],
+		["browse_reference", "Search mechanics reference"],
+		["palette", "Search commands"],
+		["logistics", "Logistics inspector"],
+		["notifications", "Notifications / checklist"],
+		["shortcuts", "Keyboard shortcuts"],
+		["centre", "Centre selected formation"]
+	]:
+		var control := Button.new()
+		control.text = str(entry[1])
+		control.pressed.connect(
+			func():
+				action.emit({"command": "frontend_setting", "event": "usability." + str(entry[0])})
+		)
+		column.add_child(control)
 	var note := Label.new()
 	note.text = (
 		"Scale fits the available window. Paths apply on the next launch. "

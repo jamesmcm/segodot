@@ -1,0 +1,93 @@
+[gd_scene load_steps=2 format=3]
+
+[ext_resource type="PackedScene" path="res://scenes/ui/usability_window.tscn" id="1"]
+
+[node name="ManagementBrowser" instance=ExtResource("1")]
+title = "Management browser"
+size = Vector2i(1040, 760)
+min_size = Vector2i(620, 400)
+
+[node name="SearchBar" type="HBoxContainer" parent="Margin/Scroll/Content"]
+layout_mode = 2
+
+[node name="Category" type="OptionButton" parent="Margin/Scroll/Content/SearchBar"]
+unique_name_in_owner = true
+layout_mode = 2
+
+[node name="Search" type="LineEdit" parent="Margin/Scroll/Content/SearchBar"]
+unique_name_in_owner = true
+layout_mode = 2
+size_flags_horizontal = 3
+placeholder_text = "Search names, jobs, zones, stats or descriptions…"
+
+[node name="SortBar" type="HFlowContainer" parent="Margin/Scroll/Content"]
+layout_mode = 2
+
+[node name="Metric" type="OptionButton" parent="Margin/Scroll/Content/SortBar"]
+unique_name_in_owner = true
+layout_mode = 2
+tooltip_text = "Numeric statistic used for value sorting"
+
+[node name="SortOrder" type="OptionButton" parent="Margin/Scroll/Content/SortBar"]
+unique_name_in_owner = true
+layout_mode = 2
+
+[node name="Refresh" type="Button" parent="Margin/Scroll/Content/SortBar"]
+unique_name_in_owner = true
+layout_mode = 2
+text = "Refresh"
+
+[node name="Status" type="Label" parent="Margin/Scroll/Content"]
+unique_name_in_owner = true
+layout_mode = 2
+autowrap_mode = 3
+text = "Player-owned data · Original management remains available."
+
+[node name="Split" type="HSplitContainer" parent="Margin/Scroll/Content"]
+layout_mode = 2
+custom_minimum_size = Vector2(0, 400)
+split_offset = -100
+
+[node name="Rows" type="ItemList" parent="Margin/Scroll/Content/Split"]
+unique_name_in_owner = true
+layout_mode = 2
+custom_minimum_size = Vector2(240, 0)
+size_flags_horizontal = 3
+
+[node name="Column" type="VBoxContainer" parent="Margin/Scroll/Content/Split"]
+layout_mode = 2
+size_flags_horizontal = 3
+
+[node name="Details" type="RichTextLabel" parent="Margin/Scroll/Content/Split/Column"]
+unique_name_in_owner = true
+layout_mode = 2
+custom_minimum_size = Vector2(260, 250)
+selection_enabled = true
+
+[node name="Links" type="HFlowContainer" parent="Margin/Scroll/Content/Split/Column"]
+unique_name_in_owner = true
+layout_mode = 2
+
+[node name="ComparisonActions" type="HFlowContainer" parent="Margin/Scroll/Content/Split/Column"]
+layout_mode = 2
+
+[node name="Pin" type="Button" parent="Margin/Scroll/Content/Split/Column/ComparisonActions"]
+unique_name_in_owner = true
+layout_mode = 2
+text = "Pin for comparison"
+
+[node name="Clear" type="Button" parent="Margin/Scroll/Content/Split/Column/ComparisonActions"]
+unique_name_in_owner = true
+layout_mode = 2
+text = "Clear comparison"
+
+[node name="Comparison" type="RichTextLabel" parent="Margin/Scroll/Content/Split/Column"]
+unique_name_in_owner = true
+layout_mode = 2
+custom_minimum_size = Vector2(260, 180)
+selection_enabled = true
+
+[node name="Original" type="Button" parent="Margin/Scroll/Content"]
+unique_name_in_owner = true
+layout_mode = 2
+text = "Open original management / orders"

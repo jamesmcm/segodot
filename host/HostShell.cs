@@ -29,12 +29,8 @@ internal static class HostShell
         if (File.Exists(configPath))
         {
             var config = new System.Web.Script.Serialization.JavaScriptSerializer().Deserialize<Dictionary<string, object>>(File.ReadAllText(configPath));
-            object saveDirectory;
-            if (config.TryGetValue("save_dir", out saveDirectory) && !String.IsNullOrEmpty(Convert.ToString(saveDirectory)))
-            {
-                game.AppPath_SAVEGAMES = Path.GetFullPath(Convert.ToString(saveDirectory)).TrimEnd(Path.DirectorySeparatorChar,Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
-                Directory.CreateDirectory(game.AppPath_SAVEGAMES);
-            }
+            SaveStorage.Configure(config);
+            SaveStorage.Apply(game);
         }
         LibraryRuntime.Wake = () => wake.Set();
         LibraryRuntime.Input = Input;
@@ -75,6 +71,7 @@ internal static class HostShell
         Directory.CreateDirectory(directory);
         string copy = Path.Combine(directory, "active.se1");
         File.Copy(path, copy);
+        FrontendState.PrepareLoad(path);
         ReportFeed.Reset();
         AudioFeed.Reset();
         Workspace.Loading = true;
@@ -103,6 +100,7 @@ internal static class HostShell
             Workspace.Revision++;
             ReportFeed.Observe(game);
         }
+        catch { FrontendState.CancelLoad(); throw; }
         finally { Workspace.Loading = false; Directory.Delete(directory, true); }
         form.PaintScreeny();
     }

@@ -7,3 +7,19 @@ __pycache__/
 /dist/
 /.venv/
 *.pyc
+
+# Installed game content, saves and dependency binaries must never be committed.
+*.exe
+*.dll
+*.pdb
+*.se1
+*.se1.segodot.json
+*.pdf
+/GraphicsAlt/
+/graphics/
+/fonts/
+/intrographics/
+/Launcher/
+/Manual*/
+/shadowscenarios/
+/savedgames/

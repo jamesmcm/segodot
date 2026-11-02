@@ -285,3 +285,89 @@ Native history and map detail additions:
 - Counter asset IDs identify a generation and visible membership; clients must treat them as
   opaque, retain existing sprites until replacement, and reject a stale `selected_unit` style.
   Unchanged assets reuse their bounded local RGBA file and GPU texture.
+
+## Frontend planned orders and save metadata
+
+`get_movement_preview` is an interactive query: it enters and restores the original
+M/S movement controller without executing a move. It requires a writable session,
+an idle human map, current `context`, `unit`, stable `unit_key`, `origin_x`,
+`origin_y`, `map`, destination `x`/`y`, `mode` (`normal` or `strategic`), and optional
+`stop_near_enemies` (default true). No operation ID is required for this query.
+
+`planned_move_step` accepts the same arguments plus a replay-safe `operation_id`.
+For normal movement, optional `step_x`/`step_y` select the next adjacent cell from
+a previously returned path; the engine still revalidates actual AP and legality.
+Without a cached step it recomputes the original route. Strategic movement uses
+the original capacity prediction and S-order targeting. Main map only; owned,
+deployed, non-transported formations only. No planned attacks.
+
+Both return `status` (`ready`, `moved`, `arrived`, `waiting`, `blocked`), `reason`,
+identity, actual `x`/`y`, `path` as `[x,y,cumulativeAP]` cells, `cost`, current `ap`,
+actual `ap_spent`, `available_capacity`, `required_capacity` and `context`.
+Unavailable costs/capacities are -1. Strategic paths are empty. Hidden or hostile
+routes are not exported. Mutation replies include current UI/graphics revision.
+
+`get_frontend_state` returns `scope`, `campaign`, `round`, `context`, opaque active
+player `state` and `storage_error`. `set_frontend_state` requires `context`,
+`operation_id`, matching `scope` and a dictionary `state`. It updates frontend
+metadata only and is allowed in read-only simulation sessions. Paired original serialization/compression
+hooks write metadata to a versioned `<save>.se1.segodot.json` sidecar,
+matched to exact saved bytes by SHA-256. State is isolated by original regime ID.
+Neither command modifies the original game save format. Individual frontend
+payloads stay below 58 KiB; loaded sidecars are limited to 1 MiB.
+
+Owned/allied visible `get_hex_details` replies include `logistics.connections`,
+with direction 0–5 (original directional order) and 6 (centre), and original
+`current`, `used`, `initial`, `preview` point values. Unavailable values are null.
+Preview is returned only while the original Preview layer is active; stale
+scratch arrays are not presented as a fresh forecast. This does not run a new
+hypothetical logistics simulation.
+
+All game-save entry points use the configured `save_dir` by default. Every
+completed `.se1` serialization/compression pair writes its companion, even with
+empty frontend state. Load-time recompression is excluded. `get_native_ui`
+includes `frontend_storage_error` (empty on success) so companion failures remain
+visible for original Save controls and autosaves.
+
+### Advisory movement and management queries
+
+`get_unit_guidance` takes current `context`, `unit` and stable `unit_key`, and
+returns origin/map, actual troop terrain factors and optional assigned-HQ power
+cells `[x,y,power]`. Cells exclude unknown terrain. This read-only query accepts
+active movement mode and uses the original hypothetical HQ-power routine while
+restoring all scratch coordinates. It is not a movement or combat predictor.
+
+`get_management_catalog` takes current `context` and returns player-owned
+`entries` (kind/ID/name/summary/description/facts/links), context and opaque
+`graphics_revision`. Kinds: leader, model, zone, asset, research, council, card.
+Catalog entity IDs are opaque within their kind: undesigned model types use
+negative IDs derived from the model type to avoid merging blank original model
+IDs. They are not engine command arguments. Null numeric fields mean unavailable. Map links include map and known coordinates;
+unit links are re-resolved against the current own-formation snapshot. No complete
+multi-regime table or hidden model design stat is exposed. Both queries require
+an idle human turn and remain available in read-only sessions.
+
+Own unit snapshots additionally expose `guard`, `hq_power` (nullable), `ammo` and
+`ammo_capacity`. These are original values; Guard is not a frontend plan flag.
+
+`get_unit_guidance` also returns `entrenchment.current` and destination
+`entrenchment.cells` (`[x,y,level]`), filtered to currently visible hexes because
+city terrain affects the result. All predictor scratch positions are restored.
+For Shadow Empire, nullable `fuel` has `kind: "items"` and an `items` array.
+Each item exposes its ID/name, carried `available` stock and `by_steps` forecasts
+for 0–250 route hexes. Each forecast is `[mean, min, max, queued_min, queued_max]`;
+normal movement rounds per subformation per route, queued movement rounds per
+single-hex execution. Optional `forecast_steps` (0–9000) requests the same bounds
+for a longer waypoint; each item returns `forecast_steps` and `forecast`.
+The calculation uses original RuleVar[407] item-consumption fields, including
+air's original divisor, and never consumes RNG or changes stocks.
+Legacy scenarios without item fuel instead return `available`, `by_ap` (0–100),
+and `forecast_ap`/`forecast_required` for optional `forecast_ap` (0–9000).
+These are advisory estimates that exclude future resupply. Strategic deployment
+uses its original logistics controller separately.
+
+Native UI states include `battle_animation_active`. Poll at about 50 ms while it
+is true and return to the ordinary idle interval afterward. The combat timer
+keeps original progression; only its mistaken position-as-ID removal and final
+art restoration are corrected. A clean combat-buffer restore replaces retained
+commands so an ended explosion cannot survive in cached panel artwork.

@@ -1,6 +1,6 @@
 # Godot project guide
 
-Open `segodot/project.godot` in the standard Godot editor. The project uses
+Open `segodot/project.godot` in the standard Godot 4.7 editor. The project uses
 GDScript, the GL Compatibility renderer and installed game assets. Godot .NET and
 export templates are not needed to run from source.
 
@@ -34,6 +34,13 @@ Use the editor to change fixed node geometry, colors, margins, containers and te
 The preview and progress scenes have small scripts with typed `@onready` references
 to unique nodes. Keep the nodes named `Map`, `Shroud`, `Title` and `Detail` when
 editing those scenes, or update the corresponding references.
+
+The optional usability controller attaches independent planner, shortcut, help and
+capture services. Resizable information windows share
+`scenes/ui/usability_window.tscn`; its `%Content` container hosts data-driven panes.
+See [SETTINGS.md](SETTINGS.md) for frontend settings and
+[protocol/README.md](../protocol/README.md#frontend-planned-orders-and-save-metadata)
+for save sidecars.
 
 Original HUD panels, UDS documents and modal forms are constructed dynamically.
 Their geometry and available controls come from the original engine, rather than

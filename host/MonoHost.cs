@@ -184,6 +184,9 @@ internal static class MonoHost
         harmony.CreateClassProcessor(typeof(HistoryReportPatch)).Patch();
         harmony.CreateClassProcessor(typeof(InputBoxPatch)).Patch();
         harmony.CreateClassProcessor(typeof(FileDialogPatch)).Patch();
+        harmony.CreateClassProcessor(typeof(FrontendSerializePatch)).Patch();
+        harmony.CreateClassProcessor(typeof(FrontendSavePatch)).Patch();
+        harmony.CreateClassProcessor(typeof(BattleAnimations)).Patch();
         foreach (var method in typeof(CommonDialog).GetMethods(BindingFlags.Public | BindingFlags.Instance))
             if (method.Name == "ShowDialog") harmony.Patch(method, prefix: new HarmonyMethod(typeof(MonoHost), "FileDialogPrefix"));
         // A windowless Mono host never initializes WinForms. ColorDialog's constructor
@@ -264,7 +267,9 @@ internal static class MonoHost
         {
             string copyDirectory = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "savedgames", "picked-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(copyDirectory);
-            string copy = Path.Combine(copyDirectory, "active.se1"); File.Copy(result, copy); result = copy;
+            string copy = Path.Combine(copyDirectory, "active.se1"); File.Copy(result, copy);
+            FrontendState.PrepareLoad(result);
+            result = copy;
         }
         if (within)
         {

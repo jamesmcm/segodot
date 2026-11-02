@@ -343,11 +343,25 @@ namespace Segodot.Bridge
             values.UniquePacked = PackRectangles(output); values.UniqueRevision = values.Values.Revision;
             return values.UniquePacked;
         }
+        internal static void ReplaceCommands(Bitmap source, Bitmap target)
+        {
+            if (source == null || target == null || ReferenceEquals(source, target)) return;
+            var output = text.GetValue(target, _ => new Texts());
+            output.Values.Clear();
+            Texts clean;
+            output.Unsupported = false;
+            if (!text.TryGetValue(source, out clean)) return;
+            output.Unsupported = clean.Unsupported;
+            output.Limit = clean.Limit;
+            foreach (Dictionary<string, object> item in clean.Values) output.Values.Add(new Dictionary<string, object>(item));
+        }
         internal static void CopyText(Bitmap source, Bitmap target, RectangleF from, RectangleF to)
         {
             Texts values;
             if (!CaptureAssets || source == null || target == null || ReferenceEquals(source, target)
                 || from.Width <= 0 || from.Height <= 0) return;
+            if (BattleAnimations.IsBackdropRestore(source, target))
+            { ReplaceCommands(source, target); return; }
             var commands = text.GetValue(target, _ => new Texts());
             var output = commands.Values;
             SourceAsset asset;
@@ -838,8 +852,10 @@ namespace Segodot.Bridge
                 "native_cinematic", Enabled && NativeSceneReady(form.Screeny),
                 "graphics_revision", Workspace.GraphicsRevision, "busy", busy, "writable", Workspace.AllowWrite && (!busy || NativeHistory.Active(form)),
                 "native_history", NativeHistory.Active(form),
+                "battle_animation_active", game.EditObj.BattleTimerActive || BattleAnimations.Active(game, form),
                 "setup_view_mode", NativePreview.Active(form) ? game.EditObj.SetViewMode2 : -1,
-                "ready", GameAdapter.Ready(game, form), "screen", form.Screeny == null ? "" : form.Screeny.GetType().Name,
+                "ready", GameAdapter.Ready(game, form), "frontend_storage_error", FrontendState.StorageError,
+                "screen", form.Screeny == null ? "" : form.Screeny.GetType().Name,
                 "canvas", new[] { game.ScreenWidth, game.ScreenHeight },
                 "music", game.EditObj.IntroSoundOn, "audio", Workspace.AudioState(game),
                 "order_type", game.EditObj.OrderType, "order_target_button", game.EditObj.useLeftRightClickMode && game.Data.RuleVar[701] > 0 ? 2 : 1,

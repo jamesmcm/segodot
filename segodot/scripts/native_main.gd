@@ -16,6 +16,8 @@ const Reports = preload("res://scripts/battle_reports.gd")
 const Minimap = preload("res://scripts/minimap.gd")
 const StrategicMap = preload("res://scripts/strategic_map.gd")
 const LauncherSettings = preload("res://scripts/launcher_settings.gd")
+const Usability = preload("res://scripts/usability_controller.gd")
+const UsabilityOptions = preload("res://scripts/usability_settings.gd")
 
 var bridge: Bridge
 var input_bridge: Bridge
@@ -50,6 +52,7 @@ var held_keys: Dictionary = {}
 var connection_path := ""
 var snapshot_path := ""
 var session_ready := false
+var usability: Usability
 
 var ui_cursor := 0
 var next_events := 0
@@ -214,6 +217,10 @@ func _build_ui() -> void:
 	native_dialog.action.connect(_queue_dialog_answer)
 	preview_button.pressed.connect(_open_map_preview)
 	preview_window.close_requested.connect(_close_map_preview)
+	usability = Usability.new()
+	view.add_child(usability)
+	view.move_child(usability, generation_overlay.get_index())
+	usability.attach(self)
 	map_view.grab_focus()
 
 
@@ -277,6 +284,8 @@ func _channel() -> Bridge:
 	)
 	channel.command_failed.connect(
 		func(command, code, message):
+			if usability != null:
+				usability.failed(command, code, message)
 			# Presentation polls are expected to be rejected while the AI owns the simulation;
 			# do not cover the turn playback frame with a repeating busy toast.
 			if command == "native_action" and generation_action_pending:
@@ -294,6 +303,12 @@ func _channel() -> Bridge:
 					"get_native_history",
 					"get_live_reports",
 					"hover_hex",
+					"get_frontend_state",
+					"get_unit_guidance",
+					"get_management_catalog",
+					"get_movement_preview",
+					"set_frontend_state",
+					"planned_move_step",
 					"resize_canvas"
 				]
 			)
@@ -346,33 +361,35 @@ func _process(_delta: float) -> void:
 	var now := Time.get_ticks_msec()
 	if input_bridge != null and input_bridge.is_authenticated and input_bridge.pending.is_empty():
 		if not actions.is_empty():
-			var action: Dictionary = actions.pop_front()
-			if action.get("command", "native_action") == "native_action":
-				if (
-					action.get("kind") == "key"
-					or (
-						action.get("kind") in ["hex", "system"]
-						and action.get("_display_screen", "") == ui.get("screen", "")
+			var action: Dictionary = actions.front()
+			if usability == null or usability.prepare_action(action):
+				actions.pop_front()
+				if action.get("command", "native_action") == "native_action":
+					if (
+						action.get("kind") == "key"
+						or (
+							action.get("kind") in ["hex", "system"]
+							and action.get("_display_screen", "") == ui.get("screen", "")
+						)
+					):
+						action["state_id"] = ui.get("state_id", "")
+				action.erase("_display_screen")
+				var command: String = action.get("command", "native_action")
+				action.erase("command")
+				if command == "native_action":
+					action["audio_after"] = audio_manager.last_sequence
+					action["audio_epoch"] = audio_manager.event_epoch
+					if action.get("kind") == "hex" and int(ui.get("order_type", 0)) == 1:
+						action["include_move_presentation"] = true
+						action["known_counter_assets"] = map_view.assets.known_counter_assets()
+						if world != null:
+							action["known_snapshot_id"] = world.data.get("snapshot_id", -1)
+				if command == "native_action" and _is_generation_action(action):
+					generation_action_pending = true
+					_accept_generation_progress(
+						{"active": true, "title": "Generating planet…", "detail": "Please wait…"}
 					)
-				):
-					action["state_id"] = ui.get("state_id", "")
-			action.erase("_display_screen")
-			var command: String = action.get("command", "native_action")
-			action.erase("command")
-			if command == "native_action":
-				action["audio_after"] = audio_manager.last_sequence
-				action["audio_epoch"] = audio_manager.event_epoch
-				if action.get("kind") == "hex" and int(ui.get("order_type", 0)) == 1:
-					action["include_move_presentation"] = true
-					action["known_counter_assets"] = map_view.assets.known_counter_assets()
-					if world != null:
-						action["known_snapshot_id"] = world.data.get("snapshot_id", -1)
-			if command == "native_action" and _is_generation_action(action):
-				generation_action_pending = true
-				_accept_generation_progress(
-					{"active": true, "title": "Generating planet…", "detail": "Please wait…"}
-				)
-			input_bridge.request(command, action)
+				input_bridge.request(command, action)
 		elif hover_pending:
 			hover_pending = false
 			var target: Vector2i = hover_wanted
@@ -600,6 +617,8 @@ func _accept_cinematic(data: Dictionary) -> void:
 
 
 func _response(command: String, data: Dictionary) -> void:
+	if usability != null and usability.accept(command, data):
+		return
 	match command:
 		"get_native_ui":
 			_accept_ui(data)
@@ -669,6 +688,8 @@ func _response(command: String, data: Dictionary) -> void:
 
 
 func _ui_interval() -> int:
+	if ui.get("battle_animation_active", false):
+		return 50
 	var page = ui.get("cinematic_page")
 	if page is Dictionary and page.get("timer_active", false):
 		return clampi(int(page.get("timer_ms", 100)) / 2, 16, 100)
@@ -697,6 +718,8 @@ func _accept_ui(data: Dictionary) -> void:
 		screen = next_screen
 		_screen_entered(next_screen)
 	ui = data
+	if usability != null:
+		usability.observe_ui(data)
 	preview_button.visible = (
 		screen == "RandomScreenClass2" and int(data.get("setup_view_mode", 101)) != 0
 	)
@@ -781,6 +804,8 @@ func _accept_ui(data: Dictionary) -> void:
 		map_view._redraw_counters()
 	if not data.get("native", false):
 		_error("Restart the engine with the native interface enabled.")
+	if usability != null and usability.hud_hidden:
+		hud.hide()
 
 
 func _layout_cinematic() -> void:
@@ -882,6 +907,8 @@ func _screen_over_map(current: String, data: Dictionary) -> bool:
 
 
 func _screen_entered(next_screen: String) -> void:
+	if usability != null and next_screen not in ["PlayScreenClass", "PlayScreenClass2"]:
+		usability.hide_windows()
 	cinematic.hide()
 	cinematic.texture = null
 	cinematic_frame_id = ""
@@ -982,6 +1009,8 @@ func _accept_world(data: Dictionary) -> void:
 		or map_view.assets.counters.is_empty()
 	)
 	world = next
+	if usability != null:
+		usability.world_changed()
 	last_snapshot_revision = str(data.get("graphics_revision", ""))
 	map_view.gameplay_input = true
 	map_view.visible = ui.is_empty() or _screen_over_map(screen, ui)
@@ -1110,6 +1139,8 @@ func _action(arguments: Dictionary) -> void:
 	if actions.size() >= 64:
 		_error("Waiting for the engine to process input…")
 		return
+	if usability != null:
+		usability.manual_action(arguments)
 	arguments["operation_id"] = Crypto.new().generate_random_bytes(16).hex_encode()
 	arguments["context"] = ui.get("context", "")
 	arguments["_display_screen"] = ui.get("screen", "")
@@ -1151,7 +1182,7 @@ func _load_settings() -> void:
 	terrain_mod_dir = _expand_home(
 		str(
 			settings.get_value(
-				"paths", "terrain_mod_dir", OS.get_environment("HOME").path_join("dastacticterrain")
+				"paths", "terrain_mod_dir", OS.get_environment("HOME").path_join(".segodot/terrain")
 			)
 		)
 	)
@@ -1163,6 +1194,7 @@ func _expand_home(path: String) -> String:
 
 func _frontend_values() -> Dictionary:
 	var result := {"scale": ui_scale, "terrain_icons": terrain_icons, "wasd_pan": wasd_pan}
+	result["usability"] = UsabilityOptions.load_options(settings)
 	for key: String in ["game_dir", "save_dir", "terrain_mod_dir"]:
 		result[key] = settings.get_value("paths", key, "")
 	return result
@@ -1181,9 +1213,22 @@ func _frontend_setting(arguments: Dictionary) -> void:
 		_apply_ui_event(str(arguments.event))
 		return
 	var key := str(arguments.get("key", ""))
+	if key.begins_with("shortcuts."):
+		settings.set_value("shortcuts", key.trim_prefix("shortcuts."), str(arguments.value))
+		if settings.save_file() != OK:
+			_error("Could not save " + settings.path)
+		return
+	if key.begins_with("usability."):
+		settings.set_value("usability", key.trim_prefix("usability."), arguments.value)
+		if settings.save_file() != OK:
+			_error("Could not save " + settings.path)
+		usability.settings_changed()
+		hud.frontend_values = _frontend_values()
+		return
 	match key:
 		"scale":
 			ui_scale = clampf(float(arguments.value), 0.75, 2.0)
+			usability.update_scale(ui_scale)
 			hud.ui_scale = ui_scale
 			hud._fit()
 			next_resize_check = 0
@@ -1213,6 +1258,9 @@ func _reload_terrain_mod() -> void:
 
 
 func _apply_ui_event(action: String) -> void:
+	if action.begins_with("usability."):
+		usability.perform(action.trim_prefix("usability."))
+		return
 	match action:
 		"quit_desktop":
 			get_tree().quit()
@@ -1287,6 +1335,9 @@ func _unhandled_input(event: InputEvent) -> void:
 	if generation_overlay.visible:
 		get_viewport().set_input_as_handled()
 		return
+	if usability != null and usability.handle_key(event):
+		get_viewport().set_input_as_handled()
+		return
 	if event.pressed and event.keycode == KEY_ESCAPE and preview_active:
 		_close_map_preview()
 		get_viewport().set_input_as_handled()
@@ -1323,7 +1374,12 @@ func _unhandled_input(event: InputEvent) -> void:
 	var focus := get_viewport().gui_get_focus_owner()
 	if focus is LineEdit or focus is TextEdit or is_instance_valid(native_dialog.window):
 		return
-	if wasd_pan and event.keycode in [KEY_W, KEY_A, KEY_S, KEY_D]:
+	if (
+		wasd_pan
+		and not event.shift_pressed
+		and not (usability != null and usability.options.get("shortcut_remapping", true))
+		and event.keycode in [KEY_W, KEY_A, KEY_S, KEY_D]
+	):
 		if event.pressed:
 			map_view.navigation_keys[event.keycode] = true
 		else:
@@ -1388,6 +1444,8 @@ func _unhandled_input(event: InputEvent) -> void:
 
 func _release_keys() -> void:
 	map_view.navigation_keys.clear()
+	if usability != null:
+		usability.held_shortcuts.clear()
 	for code: int in held_keys:
 		_action({"kind": "key", "key": code, "pressed": false})
 	held_keys.clear()

@@ -53,9 +53,9 @@ def main():
         ).stdout.strip()
         match = re.match(r"(\d+)\.(\d+)", version)
         check(
-            bool(match) and (int(match[1]), int(match[2])) >= (4, 4),
+            bool(match) and (int(match[1]), int(match[2])) >= (4, 7),
             f"Godot version: {version}",
-            "Use the standard Godot 4.4+ build.",
+            "Use the standard Godot 4.7+ build.",
         )
     check(
         bool(ctypes.util.find_library("gdiplus")), "libgdiplus", "Install libgdiplus."
