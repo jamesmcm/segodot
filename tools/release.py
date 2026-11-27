@@ -72,6 +72,7 @@ PUBLIC_DOCS = {
     "docs/FEATURES.md",
     "docs/GODOT.md",
     "docs/INSTALL.md",
+    "docs/MAC_SUPPORT.md",
     "docs/SETTINGS.md",
 }
 

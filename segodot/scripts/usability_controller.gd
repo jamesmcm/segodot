@@ -10,6 +10,7 @@ const Capture = preload("res://scripts/map_capture.gd")
 const Help = preload("res://scripts/context_help.gd")
 const Management = preload("res://scripts/management_browser.gd")
 const Guidance = preload("res://scripts/movement_guidance.gd")
+const NativeTheme = preload("res://scripts/native_theme.gd")
 const InformationWindow = preload("res://scenes/ui/usability_window.tscn")
 const DIRECTIONS := [
 	"North", "North-east", "South-east", "South", "South-west", "North-west", "Hex centre"
@@ -47,6 +48,7 @@ var management := Management.new()
 var inspector_key := ""
 var inspector_data: Dictionary = {}
 var storage_error_seen := ""
+var welcome_hint_shown := false
 
 
 func attach(controller: Control) -> void:
@@ -90,6 +92,10 @@ func observe_ui(data: Dictionary) -> void:
 				app._toast(error, 9000)
 	if not data.get("ready", false):
 		return
+	if not welcome_hint_shown and options.get("command_palette", true):
+		welcome_hint_shown = true
+		if not app.toast.visible:
+			app._toast("SEGodot · Press Ctrl+K for search & tools, or open PREFS → SEGODOT", 6000)
 	var old := plans.epoch
 	plans.observe(str(data.get("context", "")), int(data.get("hud", {}).get("player", -1)))
 	if old != plans.epoch:
@@ -512,6 +518,10 @@ func _window(id: String, title: String, scene: PackedScene = InformationWindow) 
 	var window := scene.instantiate()
 	window.content_scale_mode = Window.CONTENT_SCALE_MODE_CANVAS_ITEMS
 	window.content_scale_factor = app.ui_scale
+	if app.hud != null and app.hud.ui_theme != null:
+		window.theme = app.hud.ui_theme
+	else:
+		window.theme = NativeTheme.build("")
 	window.panel_id = id
 	window.title = title
 	add_child(window)
@@ -656,10 +666,13 @@ func _refresh_tracker() -> void:
 		var unit: Dictionary = units[key]
 		var order: Dictionary = plans.orders.get(key, {})
 		var flag := str(plans.extra_state.get("unit_flags", {}).get(key, ""))
-		var text := (
-			"%s · %s AP · %s %s"
-			% [unit.name, str(unit.get("ap", "?")), str(order.get("status", "")), flag]
-		)
+		var parts: Array[String] = [str(unit.name), "%s AP" % _measured(unit.get("ap", "?"))]
+		var status := str(order.get("status", ""))
+		if not status.is_empty():
+			parts.append(status)
+		if not flag.is_empty():
+			parts.append(flag)
+		var text := " · ".join(parts)
 		if (
 			not tracker_search.text.is_empty()
 			and not tracker_search.text.to_lower() in text.to_lower()
@@ -740,7 +753,7 @@ func _refresh_tracker_detail() -> void:
 				_measured(unit.get("ammo", "?")),
 				_measured(unit.get("ammo_capacity", "?")),
 				_measured(unit.get("hq_power", "?")),
-				str(unit.get("guard", false))
+				"On" if unit.get("guard", false) else "Off"
 			]
 		)
 	if not order.is_empty():
@@ -868,30 +881,50 @@ func open_palette() -> void:
 	var window := _window("palette", "Search SEGodot · Ctrl+K")
 	if palette_list == null:
 		palette_search = LineEdit.new()
-		palette_search.placeholder_text = "Search formations, known places or commands…"
+		palette_search.placeholder_text = "Type to search commands, formations, leaders, zones…"
 		window.content.add_child(palette_search)
 		palette_search.text_changed.connect(func(_text): _refresh_palette())
-		palette_search.text_submitted.connect(func(_text): _activate_palette(0))
+		palette_search.text_submitted.connect(func(_text): _activate_selected_palette())
+		palette_search.gui_input.connect(_palette_search_input)
 		palette_list = ItemList.new()
 		palette_list.custom_minimum_size.y = 360
+		palette_list.size_flags_vertical = Control.SIZE_EXPAND_FILL
 		window.content.add_child(palette_list)
 		palette_list.item_activated.connect(_activate_palette)
-		_button(
-			window.content,
-			"Open selected",
-			func():
-				_activate_palette(
-					(
-						palette_list.get_selected_items()[0]
-						if not palette_list.get_selected_items().is_empty()
-						else 0
-					)
-				)
-		)
+		_button(window.content, "Open selected", _activate_selected_palette)
 	management.request()
 	_refresh_palette()
 	_show(window)
 	palette_search.grab_focus()
+
+
+func _palette_search_input(event: InputEvent) -> void:
+	if not event is InputEventKey or not event.pressed or palette_list == null:
+		return
+	if palette_list.item_count == 0:
+		return
+	if event.keycode in [KEY_DOWN, KEY_UP]:
+		var current := (
+			palette_list.get_selected_items()[0]
+			if not palette_list.get_selected_items().is_empty()
+			else 0
+		)
+		var step := 1 if event.keycode == KEY_DOWN else -1
+		var next := clampi(current + step, 0, palette_list.item_count - 1)
+		palette_list.select(next)
+		palette_list.ensure_current_is_visible()
+		palette_search.accept_event()
+
+
+func _activate_selected_palette() -> void:
+	if palette_list == null or palette_list.item_count == 0:
+		return
+	var index := (
+		palette_list.get_selected_items()[0]
+		if not palette_list.get_selected_items().is_empty()
+		else 0
+	)
+	_activate_palette(index)
 
 
 func _commands() -> Array[Dictionary]:
@@ -931,6 +964,15 @@ func _commands() -> Array[Dictionary]:
 	return entries
 
 
+func _command_shortcut(action: String) -> String:
+	if not Shortcuts.LOCAL.has(action):
+		return ""
+	var entry := {"key": action, "binding": Shortcuts.LOCAL[action][1]}
+	var current: Array = Shortcuts.bindings(entry, app.settings)
+	var chord := str(current[0]) if not current.is_empty() else ""
+	return "  [%s]" % chord if not chord.is_empty() else ""
+
+
 func _refresh_palette() -> void:
 	if palette_list == null:
 		return
@@ -952,9 +994,10 @@ func _refresh_palette() -> void:
 				)
 	var query := palette_search.text.to_lower()
 	for entry: Dictionary in entries:
-		if query.is_empty() or query in str(entry.label).to_lower():
+		var label := str(entry.label) + _command_shortcut(str(entry.get("action", "")))
+		if query.is_empty() or query in label.to_lower():
 			palette_actions.append(entry)
-			palette_list.add_item(str(entry.label))
+			palette_list.add_item(label)
 	if palette_list.item_count > 0:
 		palette_list.select(0)
 
@@ -1190,11 +1233,12 @@ func _refresh_inspector() -> void:
 					"y": context_hex.y
 				}
 			)
+	var hex_name := _escape(str(hex.get("location", hex.get("name", "")))).strip_edges()
+	var heading := "Hex (%d,%d)" % [context_hex.x, context_hex.y]
+	if not hex_name.is_empty():
+		heading += " · " + hex_name
 	var lines: Array[String] = [
-		(
-			"Hex (%d,%d) · %s"
-			% [context_hex.x, context_hex.y, _escape(str(hex.get("location", hex.get("name", ""))))]
-		),
+		heading,
 		"Terrain: " + _escape(app.world.terrain_name(hex)),
 		"Visibility: " + str(hex.visibility)
 	]
@@ -1339,6 +1383,8 @@ func open_shortcuts() -> void:
 			func(modern):
 				app._frontend_setting({"key": "usability.modern_shortcuts", "value": modern})
 		)
+	else:
+		window.content.get_child(0).sync(bool(options.get("modern_shortcuts", false)), app.wasd_pan)
 	_show(window)
 
 
@@ -1359,6 +1405,17 @@ func update_scale(value: float) -> void:
 	help.ui_scale = value
 	for entry: Dictionary in help.stack:
 		entry.window.content_scale_factor = value
+
+
+func update_theme(theme_value: Theme) -> void:
+	if theme_value == null:
+		return
+	for window: Window in windows.values():
+		if is_instance_valid(window):
+			window.theme = theme_value
+	for entry: Dictionary in help.stack:
+		if is_instance_valid(entry.window):
+			entry.window.theme = theme_value
 
 
 func _escape(value: String) -> String:

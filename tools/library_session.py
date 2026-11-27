@@ -15,24 +15,11 @@ import time
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def find_steam_api(steam_dir):
+def find_steam_api(steam_dir, cache_path=None):
     """Find a user-installed 64-bit native Steamworks library with the needed flat API."""
-    import ctypes
+    from discovery import find_steam_api as discover_steam_api
 
-    common = steam_dir / "steamapps/common"
-    for candidate in sorted(common.glob("**/libsteam_api.so")):
-        try:
-            library = ctypes.CDLL(str(candidate))
-            for symbol in (
-                "SteamAPI_Init",
-                "SteamAPI_SteamApps_v008",
-                "SteamAPI_ISteamApps_BIsDlcInstalled",
-            ):
-                getattr(library, symbol)
-            return candidate
-        except (OSError, AttributeError):
-            continue
-    return None
+    return discover_steam_api(extra_steam_dir=steam_dir, cache_path=cache_path)
 
 
 def stage_game(source, runtime):
@@ -74,7 +61,8 @@ def host_failure(runtime, code):
 
 
 def run(args):
-    from launch import clone
+    from discovery import find_godot, find_vb_runtime
+    from launch import check_frontend_exit, start_frontend
 
     runtime = args.runtime_dir.expanduser().resolve()
     if not (args.game_dir / "ShadowEmpire.exe").is_file():
@@ -85,18 +73,21 @@ def run(args):
     runtime.mkdir(parents=True, exist_ok=True)
     with (
         (runtime / "session.lock").open("w") as lock,
-        tempfile.TemporaryDirectory(prefix="segodot-host-", dir="/dev/shm") as shared,
+        tempfile.TemporaryDirectory(
+            prefix="segodot-host-",
+            dir="/dev/shm" if Path("/dev/shm").is_dir() else None,
+        ) as shared,
     ):
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
-            raise SystemExit("Another launcher owns this runtime.")
+            raise SystemExit("Another launcher owns this runtime.") from None
         with socket.socket() as check:
             check.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             try:
                 check.bind(("127.0.0.1", args.port))
             except OSError:
-                raise SystemExit(f"Port {args.port} is in use.")
+                raise SystemExit(f"Port {args.port} is in use.") from None
         stage_game(args.game_dir, runtime)
         # Optional already-installed core fonts provide the same metrics as the reference game.
         # This copies font files only; the host neither stages nor runs a Proton prefix.
@@ -116,7 +107,10 @@ def run(args):
             check=True,
             env=dict(os.environ, SHADOW_EMPIRE_DIR=str(runtime / "game")),
         )
-        steam_api = args.steam_api or find_steam_api(args.steam_dir)
+        steam_api = args.steam_api or find_steam_api(
+            args.steam_dir, cache_path=runtime / "steam-api-cache.json"
+        )
+        vb_runtime = args.vb_runtime or find_vb_runtime(args.steam_dir)
         launch_args = [
             "--engine",
             "library",
@@ -135,8 +129,8 @@ def run(args):
             launch_args.append("--read-only")
         if steam_api:
             launch_args += ["--steam-api", str(steam_api)]
-        if args.vb_runtime:
-            launch_args += ["--vb-runtime", str(args.vb_runtime)]
+        if vb_runtime:
+            launch_args += ["--vb-runtime", str(vb_runtime)]
         if args.save:
             launch_args += ["--save", str(args.save)]
         config = dict(
@@ -206,8 +200,8 @@ def run(args):
                 command += ["--save", str(args.save)]
             if steam_api:
                 command += ["--steam-api", str(steam_api)]
-            if args.vb_runtime:
-                command += ["--vb-runtime", str(args.vb_runtime)]
+            if vb_runtime:
+                command += ["--vb-runtime", str(vb_runtime)]
             host = spawn(command, "game-launch.log", host_env, cwd=runtime / "game")
             deadline = time.monotonic() + 90
             while time.monotonic() < deadline:
@@ -245,8 +239,10 @@ def run(args):
                     os.close(write_fd)
                     with os.fdopen(read_fd) as pipe:
                         display = ":" + pipe.readline().strip()
+                from settings import load
+
                 frontend_command = [
-                    "godot",
+                    find_godot(getattr(args, "godot", None), load(args.config)),
                     "--path",
                     str(ROOT / "segodot"),
                     "--",
@@ -261,10 +257,11 @@ def run(args):
                         "--metrics-file",
                         str(args.metrics_file.resolve()),
                     ]
-                frontend = spawn(
-                    frontend_command,
-                    "godot-live.log",
-                    dict(os.environ, DISPLAY=display),
+                frontend_env = dict(os.environ)
+                if display:
+                    frontend_env["DISPLAY"] = display
+                frontend = start_frontend(
+                    spawn, frontend_command, runtime, frontend_env
                 )
             session = dict(
                 backend="mono-library",
@@ -287,6 +284,7 @@ def run(args):
                 time.sleep(0.5)
             if host.poll() not in (None, 0):
                 raise SystemExit(host_failure(runtime, host.returncode))
+            check_frontend_exit(frontend, runtime)
         except KeyboardInterrupt:
             pass
         finally:

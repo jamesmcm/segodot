@@ -442,7 +442,9 @@ internal static class MonoHost
         foreach (string root in new[]
         {
             Path.Combine(home, ".local/share/Steam/steamapps/common"),
-            Path.Combine(home, ".steam/steam/steamapps/common")
+            Path.Combine(home, ".steam/steam/steamapps/common"),
+            Path.Combine(home, ".var/app/com.valvesoftware.Steam/.local/share/Steam/steamapps/common"),
+            Path.Combine(home, ".var/app/com.valvesoftware.Steam/.steam/steam/steamapps/common")
         })
         {
             if (!Directory.Exists(root)) continue;

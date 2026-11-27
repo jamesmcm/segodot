@@ -16,12 +16,47 @@ import signal
 import shutil
 import socket
 import subprocess
+import sys
 import time
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 LOCAL = ROOT / ".local"
 DEFAULT_STEAM = Path.home() / ".steam/steam"
+
+
+def start_frontend(spawn, command, runtime, env):
+    try:
+        return spawn(command, "godot-live.log", env=env)
+    except FileNotFoundError as error:
+        raise SystemExit(
+            f"Could not start Godot ({error}). Install Godot 4.7+ on PATH or pass "
+            "--godot PATH, and run python3 tools/check_environment.py."
+        ) from None
+    except OSError as error:
+        raise SystemExit(
+            f"Could not start Godot ({error}). See {runtime / 'godot-live.log'}."
+        ) from None
+
+
+def check_frontend_exit(frontend, runtime):
+    if frontend is None:
+        return
+    status = frontend.poll()
+    if status in (None, 0):
+        return
+    detail = f"status {status}" if status > 0 else f"signal {-status}"
+    path = runtime / "godot-live.log"
+    details = (
+        "\n".join(path.read_text(errors="replace").splitlines()[-20:])
+        if path.exists()
+        else ""
+    )
+    message = f"Godot exited ({detail}). See {path}." + (
+        f"\n{details}" if details else ""
+    )
+    print(message, file=sys.stderr)
+    raise SystemExit(status if status > 0 else 128 - status)
 
 
 def copy_save(source, destination):
@@ -194,6 +229,12 @@ def main():
         help="Implementation of Microsoft.VisualBasic.dll (otherwise discovered in installed Proton files)",
     )
     parser.add_argument(
+        "--godot",
+        type=str,
+        default=None,
+        help="Godot 4.7+ executable path or command name (overrides GODOT env, saved path, godot, or godot4)",
+    )
+    parser.add_argument(
         "--game-dir", type=Path, default=os.environ.get("SHADOW_EMPIRE_DIR")
     )
     parser.add_argument(
@@ -303,7 +344,9 @@ def main():
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
-            raise SystemExit("Another launcher is already using this isolated runtime.")
+            raise SystemExit(
+                "Another launcher is already using this isolated runtime."
+            ) from None
         # Check before rotating credentials or overwriting the running plugin.
         with socket.socket() as check:
             check.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -312,7 +355,7 @@ def main():
             except OSError:
                 raise SystemExit(
                     f"Port {args.port} is in use; stop the old session or choose --port."
-                )
+                ) from None
         prepare(args)
         if args.prepare_only:
             print("Prepared isolated runtime in .local/game and .local/compatdata.")
@@ -414,8 +457,11 @@ def main():
                 else current_display or display
             )
             if not args.game_only:
+                from discovery import find_godot
+                from settings import load
+
                 frontend_args = [
-                    "godot",
+                    find_godot(args.godot, load(args.config)),
                     "--path",
                     str(ROOT / "segodot"),
                     "--",
@@ -427,11 +473,10 @@ def main():
                     frontend_args.extend(
                         ["--metrics-file", str(args.metrics_file.resolve())]
                     )
-                frontend = spawn(
-                    frontend_args,
-                    "godot-live.log",
-                    env=dict(env, DISPLAY=frontend_display),
-                )
+                frontend_env = dict(env)
+                if frontend_display:
+                    frontend_env["DISPLAY"] = frontend_display
+                frontend = start_frontend(spawn, frontend_args, LOCAL, frontend_env)
             session = {
                 "display": display,
                 "launcher_pid": os.getpid(),
@@ -451,6 +496,11 @@ def main():
                 and (frontend is None or frontend.poll() is None)
             ):
                 time.sleep(0.5)
+            if game.poll() not in (None, 0):
+                raise SystemExit(
+                    f"Game exited (status {game.returncode}). See {LOCAL / 'game-launch.log'}."
+                )
+            check_frontend_exit(frontend, LOCAL)
         except KeyboardInterrupt:
             pass
         finally:

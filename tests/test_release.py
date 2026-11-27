@@ -20,6 +20,7 @@ class ReleaseTests(unittest.TestCase):
             files = {
                 "VERSION": "0.1.0-alpha.1\n",
                 "README.md": "Usage",
+                "docs/MAC_SUPPORT.md": "Mac support investigation",
                 "LICENSE": "MIT",
                 "segodot/project.godot": "config_version=5",
                 "segodot/scripts/example.gd": "extends Node\n",

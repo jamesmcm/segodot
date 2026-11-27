@@ -7,7 +7,6 @@ The original menu loads it, then Save writes a roundtrip into --output.
 
 import argparse
 import hashlib
-import json
 from pathlib import Path
 import sys
 import time

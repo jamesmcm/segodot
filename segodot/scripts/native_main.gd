@@ -347,6 +347,9 @@ func _authenticated(_info: Dictionary) -> void:
 	preview_map.terrain_renderer.terrain_icons = terrain_icons
 	map_view.set_asset_dir(directory)
 	hud.set_assets(map_view.assets, directory)
+	native_dialog.ui_theme = hud.ui_theme
+	if usability != null:
+		usability.update_theme(hud.ui_theme)
 	if not ui.is_empty():
 		hud.set_state(ui, ui.get("panels", []))
 	for channel: Node in [
@@ -665,6 +668,9 @@ func _response(command: String, data: Dictionary) -> void:
 			# The art resolver only exists after the manifest; rebuild any panels that were
 			# laid out before source images could be resolved.
 			hud.set_assets(map_view.assets, directory)
+			native_dialog.ui_theme = hud.ui_theme
+			if usability != null:
+				usability.update_theme(hud.ui_theme)
 			if not ui.is_empty():
 				hud.set_state(ui, ui.get("panels", []))
 			if not error.is_empty():

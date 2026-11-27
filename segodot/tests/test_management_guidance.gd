@@ -87,9 +87,18 @@ func _initialize() -> void:
 		Browser.filter_entries(entries, "model", "missing", 0).is_empty(),
 		"No spurious empty-search results"
 	)
+	var model_diff := Browser.compare(entries[0], entries[1])
 	check(
-		Browser.compare(entries[0], entries[1]).contains("+10"),
-		"Model comparison shows measured difference"
+		model_diff.contains("+10") and not model_diff.contains("+10.0"),
+		"Model comparison shows measured integer difference cleanly"
+	)
+	check(
+		Browser.compare(entries[0], entries[0]).contains("Select another entry"),
+		"Pinning an entry prompts to choose a second entry instead of self-comparing"
+	)
+	check(
+		Browser._value(true) == "On" and Browser._value(false) == "Off",
+		"Boolean facts render as On/Off instead of raw true/false"
 	)
 	check(
 		Browser.filter_entries(entries, "model", "", 3, "Soft attack")[0].id == 2,

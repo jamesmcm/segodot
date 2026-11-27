@@ -22,8 +22,16 @@ func attach(controller: Control, service: Control) -> void:
 	owner_service = service
 	panel = PanelContainer.new()
 	panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	panel.set_anchors_preset(Control.PRESET_TOP_LEFT)
+	panel.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
 	panel.position = Vector2(24, 68)
-	panel.custom_minimum_size.x = 480
+	panel.custom_minimum_size.x = 420
+	var style := StyleBoxFlat.new()
+	style.bg_color = Color("191510e6")
+	style.border_color = Color("7d6a3f")
+	style.set_border_width_all(1)
+	style.set_corner_radius_all(3)
+	panel.add_theme_stylebox_override("panel", style)
 	var margin := MarginContainer.new()
 	for side: String in ["left", "right", "top", "bottom"]:
 		margin.add_theme_constant_override("margin_" + side, 10)
@@ -235,8 +243,9 @@ func _update_banner() -> void:
 	detail.text = "\n".join(lines)
 	panel.visible = not lines.is_empty()
 	var width := minf(680, maxf(260, app.size.x - 64))
-	panel.size.x = width
 	detail.custom_minimum_size.x = width - 20
+	panel.reset_size()
+	panel.size.x = width
 
 
 static func percent(value: Variant) -> String:

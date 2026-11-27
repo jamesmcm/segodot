@@ -94,7 +94,7 @@ func accept(value: Dictionary) -> void:
 	lookup.clear()
 	for entry: Dictionary in entries:
 		lookup[key(entry)] = entry
-	if not pinned.is_empty():
+	if not pinned.is_empty() and pinned.get("kind") not in ["unit", "reference"]:
 		pinned = lookup.get(key(pinned), {})
 	var unavailable: Array = value.get("unavailable", [])
 	if is_instance_valid(state):
@@ -428,7 +428,9 @@ static func describe(entry: Dictionary) -> String:
 static func _value(value: Variant) -> String:
 	if value == null:
 		return "unavailable"
-	if value is float and value == floorf(value):
+	if value is bool:
+		return "On" if value else "Off"
+	if value is float and is_finite(value) and value == floorf(value):
 		return str(int(value))
 	return str(value)
 
@@ -439,6 +441,8 @@ static func compare(left: Dictionary, right: Dictionary) -> String:
 			"Select another %s to compare with %s."
 			% [str(left.get("kind", "entry")), str(left.name)]
 		)
+	if key(left) == key(right):
+		return "Pinned %s. Select another entry to compare values." % str(left.name)
 	var text := "%s → %s\n" % [str(left.name), str(right.name)]
 	var labels: Array = left.get("facts", {}).keys()
 	for label: String in right.get("facts", {}):
@@ -450,7 +454,7 @@ static func compare(left: Dictionary, right: Dictionary) -> String:
 		var delta := ""
 		if (a is int or a is float) and (b is int or b is float):
 			var difference := float(b) - float(a)
-			delta = " (" + ("+" if difference > 0 else "") + str(difference) + ")"
+			delta = " (" + ("+" if difference > 0 else "") + _value(difference) + ")"
 		text += "%s: %s → %s%s\n" % [label, _value(a), _value(b), delta]
 	return text
 

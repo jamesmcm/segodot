@@ -1,10 +1,14 @@
 """Launcher configuration is independent of the Steam compatibility prefix."""
 
 import argparse
+from contextlib import redirect_stderr
+import io
 from pathlib import Path
+import signal
 import sys
 import tempfile
 import unittest
+from unittest.mock import Mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 import settings
@@ -142,6 +146,108 @@ class HostStartupErrorsTests(unittest.TestCase):
             path.write_text("System.InvalidOperationException: Missing dependency\n")
             self.assertIn("Missing dependency", host_failure(runtime, 1))
             self.assertIn(str(path), host_failure(runtime, 1))
+
+
+class FrontendErrorsTests(unittest.TestCase):
+    def test_frontend_exit_propagates_failure_and_points_to_log(self):
+        from launch import check_frontend_exit
+
+        with tempfile.TemporaryDirectory() as directory:
+            runtime = Path(directory)
+            (runtime / "godot-live.log").write_text("ERROR: OpenGL driver failed\n")
+            for status, expected in [(42, 42), (-signal.SIGTERM, 143)]:
+                with self.subTest(status=status):
+                    frontend = Mock()
+                    frontend.poll.return_value = status
+                    diagnostic = io.StringIO()
+                    with (
+                        redirect_stderr(diagnostic),
+                        self.assertRaises(SystemExit) as exit,
+                    ):
+                        check_frontend_exit(frontend, runtime)
+                    self.assertEqual(exit.exception.code, expected)
+                    self.assertIn(
+                        str(runtime / "godot-live.log"), diagnostic.getvalue()
+                    )
+                    self.assertIn("OpenGL driver failed", diagnostic.getvalue())
+
+    def test_normal_close_and_game_only_do_not_report_failure(self):
+        from launch import check_frontend_exit
+
+        runtime = Path("/tmp/segodot-test")
+        frontend = Mock()
+        frontend.poll.return_value = 0
+        check_frontend_exit(frontend, runtime)
+        check_frontend_exit(None, runtime)
+
+    def test_missing_godot_reports_startup_failure(self):
+        from launch import start_frontend
+
+        runtime = Path("/tmp/segodot-test")
+        spawn = Mock(side_effect=FileNotFoundError("godot"))
+        with self.assertRaisesRegex(SystemExit, "Could not start Godot") as exit:
+            start_frontend(spawn, ["godot"], runtime, {})
+        self.assertIn("--godot", str(exit.exception))
+        self.assertIn("check_environment.py", str(exit.exception))
+
+
+class LinuxDiscoveryTests(unittest.TestCase):
+    def test_parses_library_folders_and_discovers_game_and_proton_vb(self):
+        import discovery
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            home = root / "home"
+            steam = home / ".local/share/Steam"
+            extra = root / "extra-library"
+            (steam / "steamapps/common").mkdir(parents=True)
+            vdf = steam / "steamapps/libraryfolders.vdf"
+            vdf.write_text(
+                '"libraryfolders"\n{\n  "0" { "path" "'
+                + str(steam)
+                + '" }\n  "1" { "path" "'
+                + str(extra)
+                + '" }\n}\n'
+            )
+            game = extra / "steamapps/common/Shadow Empire"
+            game.mkdir(parents=True)
+            (game / "ShadowEmpire.exe").write_bytes(b"exe")
+            vb = (
+                extra
+                / "steamapps/common/Proton - Experimental/files/share/wine/mono/wine-mono-9.0/lib/mono/gac/Microsoft.VisualBasic/10.0/Microsoft.VisualBasic.dll"
+            )
+            vb.parent.mkdir(parents=True)
+            vb.write_bytes(b"vb")
+            self.assertEqual(discovery.find_game_dir(home=home), game.resolve())
+            self.assertEqual(discovery.find_vb_runtime(home=home), vb.resolve())
+
+    def test_find_godot_respects_explicit_path_and_profile(self):
+        import discovery
+
+        with tempfile.TemporaryDirectory() as directory:
+            binary = Path(directory) / "Godot_v4.7.2"
+            binary.write_text("#!/bin/sh\n")
+            self.assertEqual(discovery.find_godot(explicit=str(binary)), str(binary))
+            self.assertEqual(
+                discovery.find_godot(profile={"paths": {"godot": str(binary)}}),
+                str(binary),
+            )
+            missing = str(Path(directory) / "deleted-godot")
+            self.assertEqual(discovery.find_godot(explicit=missing), missing)
+            self.assertNotEqual(
+                discovery.find_godot(profile={"paths": {"godot": missing}}), missing
+            )
+
+    def test_desktop_entry_renders_valid_exec_and_icon(self):
+        import install_desktop
+
+        entry = install_desktop.render_desktop_entry(
+            Path("/opt/segodot"), "/usr/bin/python3", godot="/usr/local/bin/godot4"
+        )
+        self.assertIn("[Desktop Entry]", entry)
+        self.assertIn("/opt/segodot/tools/launch.py", entry)
+        self.assertIn("--godot /usr/local/bin/godot4", entry)
+        self.assertIn("Icon=/opt/segodot/segodot/icon.svg", entry)
 
 
 if __name__ == "__main__":

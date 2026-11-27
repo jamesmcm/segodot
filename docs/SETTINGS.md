@@ -8,6 +8,8 @@ Preferences are stored in `~/.segodot/settings.toml` and are also available in
 game_dir = "~/.steam/steam/steamapps/common/Shadow Empire"
 save_dir = "~/.segodot/saves"
 terrain_mod_dir = "~/.segodot/terrain"
+# Optional explicit Godot 4.7+ binary path (also configurable via --godot or GODOT env)
+# godot = "/usr/local/bin/godot"
 
 [ui]
 scale = 1.0
@@ -58,10 +60,11 @@ low_readiness_threshold = 50
 # engine_83 = "Ctrl+J"
 ```
 
-**PREFS → SEGODOT** adjusts UI scale (75–200%), terrain icons, paths and map
-panning. Terrain mods use their `GraphicsAlt` files without overwriting the
-installation. `--config PATH` selects an independent profile; `--game-dir`,
-`--save-dir` and `--terrain-mod-dir` override saved paths.
+**PREFS → SEGODOT** adjusts UI scale (75–200%), terrain icons, paths (with
+directory pickers), map panning, guidance thresholds and usability tools. Terrain
+mods use their `GraphicsAlt` files without overwriting the installation.
+`--config PATH` selects an independent profile; `--game-dir`, `--save-dir`,
+`--terrain-mod-dir` and `--godot` override saved paths.
 
 ## Alternate launch modes
 

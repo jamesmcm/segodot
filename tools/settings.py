@@ -81,11 +81,13 @@ def save(path, data):
 
 
 def configure(args):
+    from discovery import find_game_dir
+
     data = load(args.config)
     paths = data.setdefault("paths", {})
     ui = data.setdefault("ui", {})
     defaults = {
-        "game_dir": str(Path.home() / ".steam/steam/steamapps/common/Shadow Empire"),
+        "game_dir": str(find_game_dir(getattr(args, "steam_dir", None))),
         "save_dir": str(Path.home() / ".segodot/saves"),
         "terrain_mod_dir": str(Path.home() / ".segodot/terrain"),
     }
@@ -94,6 +96,9 @@ def configure(args):
         value = Path(value).expanduser().resolve()
         setattr(args, key, value)
         paths[key] = str(value)
+    godot = getattr(args, "godot", None)
+    if godot:
+        paths["godot"] = str(godot)
     ui.setdefault("scale", 1.0)
     ui.setdefault("terrain_icons", False)
     ui.setdefault("wasd_pan", False)

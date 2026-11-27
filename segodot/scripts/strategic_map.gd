@@ -82,7 +82,8 @@ func _ready() -> void:
 	column.add_child(map_view)
 	map_view.hex_selected.connect(_select)
 	info_panel = PanelContainer.new()
-	info_panel.custom_minimum_size = Vector2(700, 80)
+	info_panel.custom_minimum_size = Vector2(0, 80)
+	info_panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	info_panel.clip_contents = true
 	var info_style := StyleBoxFlat.new()
 	info_style.bg_color = Color(0.02, 0.025, 0.03, 0.96)
@@ -96,7 +97,8 @@ func _ready() -> void:
 	column.add_child(info_panel)
 	detail = Label.new()
 	detail.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	detail.custom_minimum_size = Vector2(700, 56)
+	detail.custom_minimum_size = Vector2(0, 56)
+	detail.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	detail.max_lines_visible = 3
 	detail.clip_text = true
 	detail.add_theme_font_size_override("font_size", 14)
@@ -172,7 +174,7 @@ func _select(coord: Vector2i) -> void:
 			where = "open hex"
 		var visibility := str(hex.visibility).capitalize()
 		detail.text = (
-			"%s (%d,%d) · %s · %s\n%s · %d hexes · %d cities · %d formations · %d contacts"
+			"%s (%d,%d) · %s · %s\n%s · %d hexes · %d cities · %d own formations · %d contacts"
 			% [
 				where,
 				coord.x,

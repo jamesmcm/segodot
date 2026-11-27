@@ -9,7 +9,6 @@ import argparse
 import json
 import os
 import socket
-import statistics
 import struct
 import time
 from pathlib import Path

@@ -69,12 +69,31 @@ func run() -> void:
 	check(service.plans.orders.size() == 1, "Map gesture creates formation route")
 	service._refresh_tracker()
 	check(service.tracker_list.item_count == 1, "Tracker shows own formation")
+	var detail_text: String = service.tracker_detail.get_parsed_text()
 	check(
-		service.tracker_detail.get_parsed_text().contains("Readiness: 20"),
-		"Tracker displays contextual readiness without BBCode formatting errors"
+		detail_text.contains("Readiness: 20") and detail_text.contains("Guard: Off"),
+		"Tracker displays contextual readiness and formatted Guard status"
 	)
 	service.open_palette()
 	check(service.palette_list.item_count > 10, "Empty palette query lists commands")
+	var has_shortcut_badge := false
+	for idx in range(service.palette_list.item_count):
+		if "[Ctrl+U]" in service.palette_list.get_item_text(idx):
+			has_shortcut_badge = true
+			break
+	check(has_shortcut_badge, "Command palette shows active keyboard shortcuts")
+	var down_key := InputEventKey.new()
+	down_key.keycode = KEY_DOWN
+	down_key.pressed = true
+	service._palette_search_input(down_key)
+	check(
+		service.palette_list.get_selected_items() == PackedInt32Array([1]),
+		"Down arrow in palette search selects next item"
+	)
+	check(
+		not service.tracker_list.get_item_text(0).ends_with("· "),
+		"Tracker rows omit dangling separators"
+	)
 	service.palette_search.text = "Example formation"
 	service._refresh_palette()
 	check(service.palette_list.item_count == 1, "Palette searches real formation names")
@@ -386,6 +405,12 @@ func shortcut_checks(app: Control) -> void:
 		"Default minimap retains its Ctrl+M alias"
 	)
 	var editor: Control = service.windows.shortcuts.content.get_child(0)
+	editor._save("save", "   ")
+	check(
+		editor.status.text == "Binding cleared."
+		and app.settings.get_value("shortcuts", "save") == "",
+		"Whitespace-only shortcut unbinds cleanly without false conflicts"
+	)
 	editor._save("save", "Ctrl+M")
 	check(
 		editor.status.text.contains("already assigned"),
@@ -397,6 +422,19 @@ func shortcut_checks(app: Control) -> void:
 		shortcuts.resolve(alias, app.settings, false, false) == "save",
 		"Unbinding a command frees its alias for another command"
 	)
+	editor.search.text = "Ctrl+M"
+	editor._refresh()
+	check(editor.rows.get_child_count() == 1, "Shortcut search finds custom saved bindings")
+	editor.search.text = ""
+	editor._refresh()
+	var temp_field := LineEdit.new()
+	editor.capture_field = temp_field
+	var esc_event := InputEventKey.new()
+	esc_event.keycode = KEY_ESCAPE
+	esc_event.pressed = true
+	editor._capture(esc_event)
+	check(editor.capture_field == null, "Escape cancels key capture instead of binding Esc")
+	temp_field.free()
 	var group_move := InputEventKey.new()
 	group_move.keycode = KEY_M
 	group_move.shift_pressed = true

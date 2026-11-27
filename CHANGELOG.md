@@ -1,53 +1,59 @@
 # Changelog
 
-## Unreleased
+## 0.1.0-alpha.1 — initial Linux preview
 
-- Restore save companions through the welcome menu, honor remapped/unbound
-  shortcuts, and avoid duplicate management callbacks after turn changes.
-- Prepare the first public shared beta: documentation uses portable default paths,
-  contains no links to internal planning notes, and source packages include only
-  public documentation.
-- Document the beta save-backup warning and keep-game-files-out guidance.
-- Reorganize the README into a concise overview with feature screenshots; move
-  installation, feature and settings details into focused docs pages.
-- Ignore installed game content, saves and dependency binaries, and reject them
-  from source archives.
-- Warn in move info about destination entrenchment loss and estimated fuel
-  exhaustion/low reserves, with independent settings and thresholds.
+### Core frontend & engine host
+
+- Linux x86-64 Godot 4.7+ frontend backed by the installed Shadow Empire
+  **1.32d (Steam 1.32.4)** assembly under Mono, with no Wine or Proton window
+  required.
+- Native GPU terrain map, map navigation, HUD, management controls, dialogs,
+  audio and battle reports with live 75–200% UI scaling and immediate reflow.
+- New-game planet generation, shroud-aware previews, heraldry and story choices
+  through the first turn.
+- Safe save loading through private copies, isolated runtime storage, and
+  owned-process cleanup.
+- Original Save, Ctrl+S and autosaves share `~/.segodot/saves/` and write
+  `.se1.segodot.json` companions matched to exact saved bytes (restored cleanly
+  from the welcome menu too).
 - Fix combat hit effects that never leave the original animation list, clear
   final hit/death frames, and replace retained animation art between frames.
 
-- Add original HQ command-range guidance and troop-composition terrain warnings,
-  with independent settings and configurable warning thresholds.
-- Add searchable player management browsers, model/leader/zone comparisons,
-  asset logs, council allocations, deployed HQ hierarchy and linked reference.
-- Extend global search/navigation to management entities, and tracker filters to
-  ammunition, HQ command power and original Guard status.
+### Usability, planning & management tools
 
-- Require Godot 4.7+; CI runs the standard 4.7.2 build.
-- Original Save, Ctrl+S and autosaves share the configurable SEGodot saves folder
-  and always write companions, with current queued orders and visible errors.
-- Platform roadmap prioritizes Linux, then macOS.
+- **Command palette & global search (`Ctrl+K`):** search commands (with live
+  shortcut hints), formations, known places, management entities and reference
+  topics.
+- **Management browsers:** searchable player-owned leaders, models, zones,
+  assets (with original production/upkeep logs), research, councils, stratagems
+  and deployed HQ hierarchy with side-by-side comparisons and cross-links.
+- **Movement guidance:** original HQ command-range overlay, troop-composition
+  terrain warnings, destination entrenchment loss and carried-fuel exhaustion
+  estimates, with independent switches and thresholds.
+- **Planned orders (opt-in):** interruptible multi-turn normal movement waypoints
+  and queued strategic deployment validated step-by-step by the original engine.
+- **Tracker, notifications & help:** searchable formation tracker, advisory
+  supply/order notifications, pinned logistics inspector, nested pinnable
+  tooltips, navigation history, HUD-free viewport/whole-map PNG captures,
+  classic/modern WASD shortcut presets and full shortcut remapping.
+- Cohesive dark-metal/brass theming across Godot overlays and collapsible
+  sections with folder pickers in **PREFS → SEGODOT**.
 
-- Optional, interruptible normal-movement plans with ordered waypoints and
-  queued strategic deployment, both using the original engine controllers.
-- Independent in-game/TOML switches, notify-only execution, plan tracking and
-  per-player save sidecars matched to exact saved bytes.
-- Context menus, edge scrolling, classic/modern shortcut presets, binding editor,
-  command search, formation tracker and advisory supply/order notifications.
-- Resizable information windows, navigation history, original logistics values,
-  nested contextual help and HUD-free viewport/whole-map PNG captures.
+### Linux packaging & multi-distro support
 
-## 0.1.0-alpha.1 — initial preview
+- Auto-discovery of Steam installations (`~/.steam/steam`, `~/.local/share/Steam`,
+  Flatpak Steam, and `libraryfolders.vdf`) for Shadow Empire, Proton's
+  `Microsoft.VisualBasic.dll`, and bounded/cached `libsteam_api.so` lookup.
+- Support `--godot` / `GODOT` / `godot4` and portable Mono 4.8 API assembly
+  discovery across Linux distributions.
+- Clearer frontend startup/exit diagnostics with `godot-live.log` tails and
+  pure-Wayland environment handling.
+- Desktop launcher helper (`tools/install_desktop.py` / `make install-desktop`),
+  pinned Harmony bootstrap (`tools/bootstrap.py`), environment checker
+  (`tools/check_environment.py`), reproducible source release packaging
+  (`tools/release.py`), and contributor/installation guides.
 
-- Linux Godot frontend backed by the installed Shadow Empire assembly under Mono.
-- Native terrain, map navigation, HUD, management controls, dialogs, audio and reports.
-- New-game generation, shroud-aware previews, heraldry and story choices through the first turn.
-- Immediate menu and map reflow, retained decision values, and stable report fonts.
-- Safe save loading through private copies, isolated runtime storage, and owned-process cleanup.
-- Editable frontend, preview and progress scenes; consistent GDScript formatting.
-- Pinned dependency setup, environment checks, source release packaging and contributor documentation.
-
-This preview supports the documented 1.32d executable. Some terrain blending,
-height shading and specialized screens still differ from the original renderer.
-The compatibility interface remains available for comparison and unported workflows.
+This preview supports the documented **1.32d (Steam 1.32.4)** executable. Some
+terrain blending, height shading and specialized screens still differ from the
+original renderer. The compatibility interface remains available for comparison
+and unported workflows.

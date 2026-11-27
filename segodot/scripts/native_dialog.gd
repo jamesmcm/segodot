@@ -1,7 +1,9 @@
 extends Node
 ## Native Godot text and confirmation windows for the original synchronous game prompts.
+const NativeTheme = preload("res://scripts/native_theme.gd")
 signal action(arguments: Dictionary)
 var window: Window
+var ui_theme: Theme
 var dialog_id := ""
 var fields: Dictionary = {}
 var descriptor: Dictionary = {}
@@ -52,6 +54,7 @@ func present(data: Dictionary) -> void:
 		picker.popup_centered_ratio(0.8)
 		return
 	window = Window.new()
+	window.theme = ui_theme if ui_theme != null else NativeTheme.build("")
 	window.title = str(data.get("title", "Shadow Empire"))
 	window.transient = true
 	window.exclusive = true
@@ -204,9 +207,9 @@ func _button(parent: Node, title: String, id: String, enabled: bool = true) -> B
 
 func _submit(button: String) -> void:
 	var args := {"dialog_id": dialog_id, "button": button}
-	if descriptor.get("kind") == "input":
+	if descriptor.get("kind") == "input" and fields.has("text"):
 		args["text"] = fields.text.text
-	if descriptor.get("kind") == "choice" and fields.choice.selected >= 0:
+	if descriptor.get("kind") == "choice" and fields.has("choice") and fields.choice.selected >= 0:
 		args["text"] = str(fields.choice.get_selected_id())
 	if descriptor.get("kind") == "color" and fields.has("color"):
 		var chosen: Color = fields.color.color

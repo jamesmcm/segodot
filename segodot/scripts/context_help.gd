@@ -256,6 +256,9 @@ func open_topic(
 	window.unfocusable = true
 	window.content_scale_mode = Window.CONTENT_SCALE_MODE_CANVAS_ITEMS
 	window.content_scale_factor = ui_scale
+	var hud: Variant = app.get("hud") if app != null else null
+	if hud != null and hud.get("ui_theme") != null:
+		window.theme = hud.ui_theme
 	window.title = str(TOPICS[topic][0])
 	window.size = Vector2i(420, 320)
 	window.min_size = Vector2i(320, 220)
@@ -313,10 +316,20 @@ func open_topic(
 	if point.x < 0:
 		point = get_tree().root.get_mouse_position()
 	var available := get_tree().root.size
-	window.position = Vector2i(
-		clampi(int(point.x + 16), 0, maxi(0, available.x - window.size.x)),
-		clampi(int(point.y + 20), 0, maxi(0, available.y - window.size.y))
-	)
+	var max_x := maxi(0, available.x - window.size.x - 8)
+	var max_y := maxi(0, available.y - window.size.y - 40)
+	var target_y := int(point.y + 20)
+	if target_y > max_y:
+		target_y = int(point.y) - window.size.y - 16
+	window.position = Vector2i(clampi(int(point.x + 16), 8, max_x), clampi(target_y, 8, max_y))
+
+
+func _measured(value: Variant) -> String:
+	if value == null:
+		return "?"
+	if value is float and is_finite(value) and value == floorf(value):
+		return str(int(value))
+	return str(value)
 
 
 func live_text(unit_key: String) -> String:
@@ -332,13 +345,13 @@ func live_text(unit_key: String) -> String:
 		)
 		% [
 			unit.name,
-			unit.get("ap", "?"),
-			unit.get("readiness", "?"),
-			unit.get("morale", "?"),
-			unit.get("fuel_received", "?"),
-			unit.get("fuel_requested", "?"),
-			unit.get("supply_received", "?"),
-			unit.get("supply_requested", "?")
+			_measured(unit.get("ap")),
+			_measured(unit.get("readiness")),
+			_measured(unit.get("morale")),
+			_measured(unit.get("fuel_received")),
+			_measured(unit.get("fuel_requested")),
+			_measured(unit.get("supply_received")),
+			_measured(unit.get("supply_requested"))
 		]
 	)
 

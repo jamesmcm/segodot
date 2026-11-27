@@ -23,6 +23,10 @@ placeholder_text = "Search names, jobs, zones, stats or descriptions…"
 [node name="SortBar" type="HFlowContainer" parent="Margin/Scroll/Content"]
 layout_mode = 2
 
+[node name="SortLabel" type="Label" parent="Margin/Scroll/Content/SortBar"]
+layout_mode = 2
+text = "Sort by:"
+
 [node name="Metric" type="OptionButton" parent="Margin/Scroll/Content/SortBar"]
 unique_name_in_owner = true
 layout_mode = 2

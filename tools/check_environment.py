@@ -20,17 +20,21 @@ def main():
     )
     parser.add_argument("--game-dir", type=Path)
     parser.add_argument("--vb-runtime", type=Path)
+    parser.add_argument("--godot", type=str)
     args = parser.parse_args()
+    from discovery import (
+        find_game_dir,
+        find_godot,
+        find_mono_vb_reference,
+        find_steam_api,
+        find_vb_runtime,
+    )
     from settings import load
 
     profile = load(args.config)
+    configured_game = profile.get("paths", {}).get("game_dir")
     game = (
-        args.game_dir
-        or Path(
-            profile.get("paths", {}).get(
-                "game_dir", Path.home() / ".steam/steam/steamapps/common/Shadow Empire"
-            )
-        )
+        args.game_dir or (Path(configured_game) if configured_game else find_game_dir())
     ).expanduser()
     failures = []
 
@@ -41,30 +45,37 @@ def main():
             print(f"  {fix}")
 
     check(sys.version_info >= (3, 11), "Python 3.11+", "Install Python 3.11 or newer.")
-    for name in ("godot", "mono", "mcs", "fc-match"):
-        check(
-            bool(shutil.which(name)),
-            name,
-            f"Install {name} with your distribution's package manager.",
-        )
-    if shutil.which("godot"):
+    godot_bin = find_godot(args.godot, profile)
+    godot_available = Path(godot_bin).is_file() or bool(shutil.which(godot_bin))
+    check(
+        godot_available,
+        f"godot ({godot_bin})",
+        "Install the standard Godot 4.7+ Linux build on PATH or pass --godot PATH.",
+    )
+    if godot_available:
         version = subprocess.run(
-            ["godot", "--version"], capture_output=True, text=True, check=True
+            [godot_bin, "--version"], capture_output=True, text=True, check=True
         ).stdout.strip()
         match = re.match(r"(\d+)\.(\d+)", version)
         check(
             bool(match) and (int(match[1]), int(match[2])) >= (4, 7),
             f"Godot version: {version}",
-            "Use the standard Godot 4.7+ build.",
+            "Use the standard Godot 4.7+ build (https://godotengine.org/download/linux/).",
+        )
+    for name in ("mono", "mcs", "fc-match"):
+        check(
+            bool(shutil.which(name)),
+            name,
+            f"Install {name} with your distribution's package manager.",
         )
     check(
         bool(ctypes.util.find_library("gdiplus")), "libgdiplus", "Install libgdiplus."
     )
-    references = Path("/usr/lib/mono/4.8-api/Microsoft.VisualBasic.dll")
+    references = find_mono_vb_reference()
     check(
-        references.is_file(),
-        "Mono .NET Framework 4.8 reference assemblies",
-        "Install the full Mono development package, including mcs and the 4.8 API profile.",
+        references is not None,
+        f"Mono .NET Framework 4.8 reference assemblies ({references or 'not found'})",
+        "Install the full Mono development package, including mcs and the 4.8 API profile (or set MONO_48_API).",
     )
     from bootstrap import ASSEMBLY_SHA256
 
@@ -86,7 +97,7 @@ def main():
         expected = re.search(r'SupportedHash = "([a-f0-9]+)"', adapter)[1]
         check(
             hashlib.sha256(executable.read_bytes()).hexdigest() == expected,
-            "Supported Shadow Empire 1.32d executable",
+            "Supported Shadow Empire 1.32d (Steam 1.32.4) executable",
             "This preview requires the documented game build; see README.md.",
         )
     if args.vb_runtime:
@@ -95,24 +106,19 @@ def main():
             not part.endswith("-api") for part in runtime.parts
         )
     else:
-        roots = [
-            Path.home() / ".steam/steam/steamapps/common",
-            Path.home() / ".local/share/Steam/steamapps/common",
-        ]
-        found = any(
-            next(
-                root.glob(
-                    "Proton*/files/share/wine/mono/**/gac/Microsoft.VisualBasic/*/Microsoft.VisualBasic.dll"
-                ),
-                None,
-            )
-            for root in roots
-        )
+        found = find_vb_runtime() is not None
     check(
         found,
         "Microsoft.VisualBasic runtime implementation",
         "Install Proton in Steam, or pass --vb-runtime /path/to/an/implementation/Microsoft.VisualBasic.dll to the launcher. Mono's *-api reference DLL is not a runtime.",
     )
+    steam_api = find_steam_api()
+    if steam_api:
+        print(f"OK: Native Steam API for optional DLC checks ({steam_api})")
+    else:
+        print(
+            "INFO: No native 64-bit libsteam_api.so found (base game works; pass --steam-api PATH for Steam DLC)."
+        )
     print(
         "\nReady for native startup."
         if not failures

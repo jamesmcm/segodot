@@ -1,13 +1,18 @@
 PYTHON ?= python3
 GODOT ?= godot
 
-.PHONY: bootstrap check format lint test test-gpu release
+.PHONY: bootstrap check setup install-desktop format lint test test-gpu release
 
 bootstrap:
 	$(PYTHON) tools/bootstrap.py
 
 check:
 	$(PYTHON) tools/check_environment.py
+
+setup: bootstrap check
+
+install-desktop:
+	$(PYTHON) tools/install_desktop.py
 
 format:
 	ruff format tools tests
